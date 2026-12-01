@@ -29,8 +29,8 @@ issuer/client/domain, fixed callback/logout URLs and expected registration flag.
 shared pure [policy module](src/publicDeploymentPolicy.mjs). Browser validation,
 header rendering and CDK App headers consume this same contract. Staging IDs come
 from retained sanitized deployment evidence, not a new live inspection.
-Production remains explicitly unbound (`null`); fictional production targets
-exist only in programmatic test fixtures.
+Production uses the protected stack's reviewed website, API, Cognito and redirect
+identities. Fictional targets exist only in programmatic test fixtures.
 
 The build-only [Vite projection](scripts/public-deployment-projection.mjs) keeps
 only the exact target selected by the existing site/API build inputs. An unknown
@@ -55,8 +55,8 @@ The existing PKCE, state/nonce, refresh, ownership and identity-switch protectio
 are preserved. Registration is CLOSED in the public binding and examples.
 See the [Batch 1 handoff](../docs/phase7b-batch1-local-handoff.md) for its historical
 qualification and the [hosting decision amendment](../docs/adr/0012-amplify-hosting-origin-wiring.md#phase-7b-batch-3-amendment-2026-11-03)
-for current local header/publication gates. Root-header migration and production
-publication remain separately authorized work.
+for the historical local header and publication gates. The later hosting
+integration below governs the bound production release.
 
 The older release notes below are historical checkpoints. In particular, the
 former staging-only shape-based provider validation and public legacy fallback
@@ -188,9 +188,9 @@ candidate. For a locally built exact staging candidate, use the reviewed site/AP
 pair in `src/deployment-targets.json`, keep `VITE_WORKSPACE_MODE=demo`, then run
 `node frontend/scripts/verify-hosted-build.mjs --directory frontend/dist
 --publication --environment staging`. This performs local file validation only;
-it does not publish or authorize deployment. Production requires a separately
-reviewed real binding and root-header migration before the corresponding guard
-can pass. Fictional production qualification uses explicit programmatic fixture
+it does not publish or authorize deployment. Use the reviewed production pair
+and `--publication --environment production` for the corresponding production
+artifact. Fictional production qualification uses explicit programmatic fixture
 input, never normal runtime configuration, and always returns `publishable:false`.
 
 Clear the shell variables before ordinary local preview. On this Windows workspace path,
@@ -207,19 +207,17 @@ direct navigation to index.html. Regex tests cover protected deep links and
 missing static files. Actual Amplify refresh/preflight behavior is Phase 4 smoke
 validation; local synthesis is not a live hosting test.
 
-Repository-root `customHttp.yml` remains the effective hosted header authority,
-using `applications/appRoot=frontend`; AWS gives it precedence over app-level
-headers. Batch 3 prepares `CfnApp.CustomHeaders` locally without changing or
-removing that file. Staging's prepared app policy is semantically equivalent to
-the retained root policy, including its historical regional API wildcard and
-exact recorded staging Cognito domain. This equivalence is transitional, not the
-final exact-origin production policy.
-
-The shared policy module also renders the final exact staging policy from the
-registry: self plus the one reviewed API and provider. Production currently has
-no binding and renders self-only connect-src, with no staging/API/provider trust.
-Future real provider/API origins must be literal reviewed registry values;
-App headers must not reference API/Branch tokens and create an App→API→App cycle.
+This release retires repository-root `customHttp.yml` after both existing App
+policies are installed and read back independently. AWS gives repository-root
+headers precedence until the next deployment without that file. Preserve the
+legacy template as an offline reference. Each App's stored policy is generated
+from its own reviewed registry tuple with same-origin, one API origin and one
+Cognito origin. CDK declares those exact literals to avoid an App→API→App
+cycle. Staging still builds automatically on an approved merge. Production
+uses one deliberate release job from qualified `main` with automatic builds disabled.
+Verify the delivered staging policy after that merge before starting production.
+Direct App updates leave the deployed stack templates behind the tracked CDK
+source. Reconcile that scoped drift before any later broad stack update.
 No new CSP wildcard, arbitrary HTTPS source, browser JWKS/userInfo origin or
 provider fallback is introduced. Inline scripts stay blocked, the existing
 inline style allowance remains, and Vite source maps remain disabled by default.
@@ -231,27 +229,25 @@ preview allow the exact staging Cognito fixture only for the accepted staging
 public site or loopback, deriving from existing VITE_PUBLIC_SITE_URL; there is no
 new Amplify branch setting.
 
-Render proposals separately from the retained root authority:
+Render the reviewed policies to explicit output paths:
 
 ```text
 node frontend/scripts/render-hosting-headers.mjs --environment staging --policy exact --output .tools/staging-exact-headers.yml
 node frontend/scripts/render-hosting-headers.mjs --environment production --output .tools/production-headers.yml
 ```
 
-The output parent must already exist. Exact/production output must be explicit
-and cannot overwrite root `customHttp.yml`. The default staging renderer still
-validates and preserves the retained legacy policy. Rendering a proposal does not
-retire root authority or publish anything. A future approved migration must remove
-the overriding root policy, qualify each app's exact effective headers and
-artifact, and record that authority change before production publication.
+The output parent must already exist. The renderer refuses to recreate root
+`customHttp.yml`. The historical policy can still be rendered to an explicit
+scratch path. Rendering makes no provider request.
 
 Header tests parse YAML and reject wrong roots, missing/duplicate headers and
 weakened CSP. `verify:hosting-build` is the compatibility artifact scanner: it
 checks index/assets, public URLs, private material, local endpoints, placeholders
 and source maps, and returns `artifact_scan_only:true, publishable:false`.
 The explicit `--publication --environment ...` guard additionally requires the
-exact reviewed target/provider metadata and CLOSED registration; production
-rejects staging identifiers and retained root authority. A successful local guard
+exact reviewed target, provider, redirect metadata and CLOSED registration.
+Each artifact rejects the other environment's identity. Production also rejects
+retained root authority. A successful local guard
 is evidence for a later release decision, not permission to publish. Neither
 scanner performs network or live API configuration verification.
 

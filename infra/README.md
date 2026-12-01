@@ -655,10 +655,12 @@ Branch. Tests traverse all Ref/GetAtt/Sub/DependsOn edges and reject both endpoi
 on-App and origin-from-Branch cycle regressions. No copied URL, lookup, import,
 custom domain or .invalid sentinel remains in deployed templates.
 
-Repository customHttp.yml alone owns headers in applications/appRoot=frontend
-format. App.CustomHeaders is absent; the aligned template/helper use static
-regional execute-api CSP egress rather than an exact API-ID token. Other headers
-and directives remain. The SPA 200 regex rewrite excludes Vite/static extensions.
+LAUNCH-03 replaces the historical repository-root header authority with stored
+`CfnApp.CustomHeaders` for each environment. The shared policy renders exact
+literal site-specific API and Cognito origins from the reviewed registry. The
+App-to-API dependency and SPA 200 regex remain intact. Live App-only header
+updates require separate readback and create an intentional difference from the
+currently deployed stack declarations until a narrowly reviewed reconciliation.
 [Frontend guide](../frontend/README.md) records build/header/scan commands,
 source-map posture and the Windows npm shell workaround.
 

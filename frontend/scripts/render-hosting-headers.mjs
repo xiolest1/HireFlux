@@ -57,14 +57,12 @@ async function main() {
   const { values } = parseArgs({ options: {
     environment: { type: "string", default: "staging" }, policy: { type: "string" }, output: { type: "string" },
   } });
-  const policy = values.policy || (values.environment === "staging" ? "legacy-staging" : "exact");
+  const policy = values.policy || "exact";
   policyOptions(values.environment, policy);
-  const stagingOutput = path.join(root, "customHttp.yml");
-  const output = values.output ? path.resolve(values.output) : stagingOutput;
-  assert.ok(values.environment !== "production" || (values.output && output !== stagingOutput),
-    "Production requires a separate explicit output; do not overwrite the staging artifact");
-  assert.ok(policy !== "exact" || (values.output && output !== stagingOutput),
-    "Exact headers require a separate explicit output; root retirement is separately approved");
+  assert.ok(values.output, "Header rendering requires an explicit output path");
+  const output = path.resolve(values.output);
+  assert.notEqual(output.toLowerCase(), path.join(root, "customHttp.yml").toLowerCase(),
+    "The repository root customHttp.yml is reserved and must remain absent");
   const template = await readFile(path.join(root, "customHttp.template.yml"), "utf8");
   await writeFile(output, renderHostingHeaders(template, { environment: values.environment, policy }), "utf8");
   process.stdout.write(`Rendered ${values.environment} ${policy} header proposal; no publication occurred.\n`);

@@ -134,7 +134,8 @@ export function reviewReleaseTupleConsistency(evidence: {
   assert.equal(evidence.binding.selfRegistrationEnabled, false, 'Initial publication stays CLOSED.');
   assert.equal(evidence.repositoryRootHeaders, null, 'Repository root header authority must be separately retired before production publication.');
   for (const value of Object.values(evidence.tuple)) hash(value);
-  assert.equal(contentSha256(JSON.stringify(evidence.binding)), evidence.tuple.bindingSha256);
+  assert.equal(contentSha256(JSON.stringify(evidence.binding)), evidence.tuple.bindingSha256,
+    'Binding evidence does not match the reviewed target.');
   hash(evidence.expectedTupleSha256);
   assert.equal(contentSha256(JSON.stringify(evidence.tuple)), evidence.expectedTupleSha256, 'Release components changed.');
   return { review: 'OFFLINE_RELEASE_TUPLE_CONSISTENCY', publicationQualified: false, awsAuthorization: false } as const;

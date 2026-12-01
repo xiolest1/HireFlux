@@ -8,11 +8,11 @@ import { FRONTEND_BUILD_SPEC, SPA_REWRITE_SOURCE } from '../lib/hosting/frontend
 import { PRODUCTION_FRONTEND_BUILD_SPEC } from '../lib/hosting/frontend-hosting';
 import { fixtureArtifact } from './fixture';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 
 const root = path.resolve(__dirname, '../../..');
 const { renderHostedHeaders } = require(path.join(root, 'frontend/src/publicDeploymentPolicy.mjs')) as {
-  renderHostedHeaders(environment: 'staging', options: { legacyStaging: true }): string;
+  renderHostedHeaders(environment: 'staging' | 'production'): string;
 };
 const { load } = require('js-yaml') as { load(template: string): any };
 function parseHostingHeaders(template: string): Record<string, string> {
@@ -102,17 +102,12 @@ for (const environment of ['staging', 'production'] as const) {
     assert.deepEqual(app.Properties.CustomRules, [{ Source: SPA_REWRITE_SOURCE, Target: '/index.html', Status: '200' }]);
     assert.equal(app.Properties.BuildSpec, environment === 'staging' ? FRONTEND_BUILD_SPEC : PRODUCTION_FRONTEND_BUILD_SPEC);
     for (const property of ['IAMServiceRole', 'ComputeRoleArn', 'BasicAuthConfig', 'OauthToken']) assert.equal(app.Properties[property], undefined);
-    if (environment === 'staging') {
-      assert.ok(!('CustomHeaders' in app.Properties), 'Staging must preserve root header authority without updating the App');
-      assert.deepEqual(
-        parseHostingHeaders(readFileSync(path.join(root, 'customHttp.yml'), 'utf8')),
-        parseHostingHeaders(renderHostedHeaders('staging', { legacyStaging: true })),
-      );
-    } else {
-      const headers = parseHostingHeaders(app.Properties.CustomHeaders);
-      assert.ok(headers['Content-Security-Policy']!.split('; ').includes("connect-src 'self'"));
-      assert.doesNotMatch(app.Properties.CustomHeaders, /execute-api|amazoncognito|localhost/);
-    }
+    assert.equal(existsSync(path.join(root, 'customHttp.yml')), false);
+    const headers = parseHostingHeaders(app.Properties.CustomHeaders);
+    assert.deepEqual(headers, parseHostingHeaders(renderHostedHeaders(environment)));
+    assert.notEqual(headers['Content-Security-Policy'],
+      parseHostingHeaders(renderHostedHeaders(environment === 'staging' ? 'production' : 'staging'))['Content-Security-Policy']);
+    assert.doesNotMatch(app.Properties.CustomHeaders, /\*\.execute-api|localhost/);
     const branch = template.Resources[branchId];
     assert.deepEqual(branch.Properties.AppId, { 'Fn::GetAtt': [appId, 'AppId'] });
     assert.equal(branch.Properties.BranchName, 'main');

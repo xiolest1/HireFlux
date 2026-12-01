@@ -77,10 +77,11 @@ test('tuple consistency is explicitly weaker than publication and rejects stale 
   assert.throws(() => reviewReleaseTupleConsistency({ ...input, repositoryRootHeaders: 'still active' }), /header authority/);
   assert.throws(() => reviewReleaseTupleConsistency({ ...input, tuple: { ...input.tuple, backendZipSha256: 'b'.repeat(64) } }), /components changed/);
 });
-test('actual publication cannot substitute a fictional binding for canonical unbound production', async () => {
+test('actual publication cannot substitute a fictional binding for the canonical production target', async () => {
   const input = tupleEvidence();
   await assert.rejects(reviewProductionPublication({ expectedTupleSha256: input.expectedTupleSha256, tuple: input.tuple,
-    sourceSnapshotJson: '{}', templateJson, frontendDirectory: '.tools/nonexistent', backendZip: '.tools/nonexistent.zip' }), /Canonical production identities remain unbound/);
+    sourceSnapshotJson: '{}', templateJson, frontendDirectory: '.tools/nonexistent', backendZip: '.tools/nonexistent.zip' }),
+  /Binding evidence does not match the reviewed target/);
 });
 test('publication source inventory includes all tracked and untracked nonignored paths exactly once', () => {
   const current = ['backend/src/app.py', 'frontend/src/new-untracked.ts', 'infra/lib/app.ts'];

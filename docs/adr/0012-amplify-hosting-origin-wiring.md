@@ -3,6 +3,20 @@
 - Status: accepted for Phase 3E, local synthesis and validation only
 - Date: 2026-10-06
 
+## LAUNCH-03 production hosting integration (2026-12-01)
+
+The protected production stack supplied the exact frontend, API and Cognito
+identities. The shared registry and CDK construct now declare an exact policy
+for each existing Amplify App. Install and independently read back both stored
+policies before merging removal of the overriding root `customHttp.yml`.
+Verify the expected staging build and delivered headers before one deliberate
+production publication. Production automatic builds stay disabled.
+
+The header-only App operation leaves deployed CloudFormation templates unchanged.
+Reconcile the stored policies and deployed template declarations explicitly
+before any later broad infrastructure update. The amendments below preserve
+the prior staging authority and earlier architecture decisions as history.
+
 ## Assignment 2 staging-header recovery amendment (2026-11-11)
 
 Defer only staging's optional stored `CfnApp.CustomHeaders` addition. The shared

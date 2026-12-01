@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { URL } from "node:url";
 import test from "node:test";
 import { selectPublicContract, publicDeploymentProjection } from "./public-deployment-projection.mjs";
-import { hostedHeaders, renderHostedHeaders, reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
+import { hostedHeaders, reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
 
 const contract = JSON.parse(await readFile(new URL("../src/deployment-targets.json", import.meta.url), "utf8"));
 export const fictionalProduction = {
@@ -13,13 +13,17 @@ export const fictionalProduction = {
   callbackUrl: "https://fictional-production.example.com/auth/callback", logoutUrl: "https://fictional-production.example.com/auth/signed-out", selfRegistrationEnabled: false,
 };
 
-test("public builds include only the selected exact target; fictional production cannot borrow staging", () => {
-  const input = { ...contract, targets: { ...contract.targets, production: fictionalProduction } };
-  const output = selectPublicContract(input, fictionalProduction.siteOrigin, fictionalProduction.apiOrigin);
-  assert.equal(output.targets.production, fictionalProduction);
-  assert.equal(output.targets.staging, null);
-  for (const value of [contract.targets.staging.siteOrigin, contract.targets.staging.apiOrigin, ...Object.values(contract.targets.staging.cognito)]) assert.ok(!JSON.stringify(output).includes(value));
-  assert.equal(contract.targets.production, null);
+test("each public build includes only its own exact reviewed target", () => {
+  for (const [environment, other] of [["production", "staging"], ["staging", "production"]]) {
+    const selected = contract.targets[environment];
+    const excluded = contract.targets[other];
+    const output = selectPublicContract(contract, selected.siteOrigin, selected.apiOrigin);
+    assert.equal(output.targets[environment], selected);
+    assert.equal(output.targets[other], null);
+    for (const value of [excluded.siteOrigin, excluded.apiOrigin, ...Object.values(excluded.cognito)]) {
+      assert.ok(!JSON.stringify(output).includes(value));
+    }
+  }
 });
 
 test("loopback keeps explicit development fixtures and unknown public pairs get no trusted target", () => {
@@ -45,8 +49,8 @@ test("exact fictional production CSP has one API/provider and no staging, while 
   const csp = headers["Content-Security-Policy"];
   assert.ok(csp.includes(`connect-src 'self' ${fictionalProduction.apiOrigin} ${fictionalProduction.cognito.domain}`));
   assert.doesNotMatch(csp, /\*\.execute-api|localhost|hireflux-staging|0z0fpmukik/);
-  assert.ok(hostedHeaders("production")["Content-Security-Policy"].split("; ").includes("connect-src 'self'"));
-  assert.doesNotMatch(renderHostedHeaders("production"), /execute-api|amazoncognito|staging/);
-  assert.equal(reviewedPublicDeployments.production, null);
+  const unbound = hostedHeaders("production", { bindings: { ...contract.targets, production: null } });
+  assert.ok(unbound["Content-Security-Policy"].split("; ").includes("connect-src 'self'"));
+  assert.doesNotMatch(unbound["Content-Security-Policy"], /execute-api|amazoncognito|staging/);
   assert.throws(() => { reviewedPublicDeployments.production = fictionalProduction; });
 });
