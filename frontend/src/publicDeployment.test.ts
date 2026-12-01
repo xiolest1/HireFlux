@@ -22,10 +22,14 @@ const fictionalProduction: PublicDeploymentBinding = {
 };
 
 describe("reviewed public deployment binding", () => {
-  it("retains the exact staging trust tuple and leaves production unbound", () => {
+  it("trusts both exact reviewed tuples while excluding synthetic or crossed targets", () => {
     const stage = stagingPublicDeployment;
     expect(resolvePublicDeployment(stage.siteOrigin, stage.apiOrigin, stage.siteOrigin)).toBe(stage);
-    expect(reviewedPublicDeployments.production).toBeNull();
+    const production = reviewedPublicDeployments.production;
+    if (!production) throw new Error("Expected the reviewed production target.");
+    expect(resolvePublicDeployment(production.siteOrigin, production.apiOrigin, production.siteOrigin)).toBe(production);
+    expect(production.selfRegistrationEnabled).toBe(false);
+    expect(() => resolvePublicDeployment(production.siteOrigin, stage.apiOrigin, production.siteOrigin)).toThrow();
     expect(() => resolvePublicDeployment(fictionalProduction.siteOrigin, fictionalProduction.apiOrigin, fictionalProduction.siteOrigin)).toThrow();
   });
 

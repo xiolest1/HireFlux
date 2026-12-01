@@ -18,7 +18,23 @@
       "logoutUrl": "https://main.d31vp0nq9fzl6q.amplifyapp.com/auth/signed-out",
       "selfRegistrationEnabled": false
     },
-    "production": null
+    "production": {
+      "environment": "production",
+      "siteOrigin": "https://main.d2hpzyxyrru919.amplifyapp.com",
+      "apiOrigin": "https://458hz5qe2h.execute-api.us-east-1.amazonaws.com",
+      "capabilities": [
+        "demo",
+        "cognito"
+      ],
+      "cognito": {
+        "issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_7es0aBYL2",
+        "clientId": "75mac3h2t7on9q0773moc68919",
+        "domain": "https://hireflux-production-155079499465-use1-20261020.auth.us-east-1.amazoncognito.com"
+      },
+      "callbackUrl": "https://main.d2hpzyxyrru919.amplifyapp.com/auth/callback",
+      "logoutUrl": "https://main.d2hpzyxyrru919.amplifyapp.com/auth/signed-out",
+      "selfRegistrationEnabled": false
+    }
   },
   "security": {
     "headers": {

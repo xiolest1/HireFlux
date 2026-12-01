@@ -57,11 +57,16 @@ async function verifyBoundArtifact(directory, options, bindings, fixtureOnly = f
   const result = await scanHostedBuild(directory, options, fixtureOnly);
   const text = (await Promise.all((await readdir(path.join(directory, "assets"))).filter((name) => name.endsWith(".js"))
     .map((name) => readFile(path.join(directory, "assets", name), "utf8")))).join("\n");
-  for (const value of [binding.cognito.issuer, binding.cognito.clientId, binding.cognito.domain]) assert.ok(text.includes(value), "Reviewed public provider metadata missing from artifact");
-  if (options.environment === "production") {
-    const staging = reviewedPublicDeployments.staging;
-    if (staging) for (const value of [staging.siteOrigin, staging.apiOrigin,
-      staging.cognito.issuer, staging.cognito.clientId, staging.cognito.domain]) assert.ok(!text.includes(value), "Production artifact contains staging identity");
+  for (const value of Object.values(binding.cognito)) assert.ok(text.includes(value), "Reviewed public provider metadata missing from artifact");
+  for (const value of [binding.callbackUrl, binding.logoutUrl]) {
+    assert.ok(text.includes(value), "Reviewed public redirect missing from artifact");
+  }
+  const otherEnvironment = options.environment === "production" ? "staging" : "production";
+  const other = bindings[otherEnvironment];
+  if (other) {
+    for (const value of [other.siteOrigin, other.apiOrigin, ...Object.values(other.cognito)]) {
+      assert.ok(!text.includes(value), `Publication artifact contains ${otherEnvironment} identity`);
+    }
   }
   return { ...result, environment: options.environment, exact_target_and_provider: true, registration: "CLOSED" };
 }

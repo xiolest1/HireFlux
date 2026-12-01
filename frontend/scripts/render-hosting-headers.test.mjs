@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { load } from "js-yaml";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { parseHostingHeaders, renderHostingHeaders, REVIEWED_COGNITO_ORIGINS } from "./render-hosting-headers.mjs";
+import { reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const template = await readFile(path.join(repositoryRoot, "customHttp.template.yml"), "utf8");
-const policy = await readFile(path.join(repositoryRoot, "customHttp.yml"), "utf8");
+const formerRoot = path.join(repositoryRoot, "customHttp.yml");
+const policy = template;
 
-test("root policy and template have identical valid Amplify monorepo header semantics", () => {
-  assert.deepEqual(parseHostingHeaders(policy), parseHostingHeaders(template));
+test("the historical template remains valid without a repository-root override", async () => {
+  await assert.rejects(access(formerRoot), { code: "ENOENT" });
   assert.deepEqual(load(policy), load(renderHostingHeaders(template)));
 });
 
@@ -27,33 +29,37 @@ test("CSP preserves regional API access and adds only the reviewed staging Cogni
   assert.doesNotMatch(headers["Content-Security-Policy"], /\*\.amazoncognito\.com|cognito-idp/);
 });
 
-test("production rendering is separate and cannot silently retain staging Cognito trust", () => {
+test("production rendering permits only its exact API and Cognito origins", () => {
   const production = renderHostingHeaders(template, { environment: "production" });
   const headers = parseHostingHeaders(production, { environment: "production" });
-  assert.doesNotMatch(headers["Content-Security-Policy"], /amazoncognito\.com/);
-  assert.ok(headers["Content-Security-Policy"].split("; ").includes("connect-src 'self'"));
-  assert.doesNotMatch(headers["Content-Security-Policy"], /execute-api|localhost|staging/);
+  const { apiOrigin, cognito } = reviewedPublicDeployments.production;
+  assert.ok(headers["Content-Security-Policy"].split("; ").includes(`connect-src 'self' ${apiOrigin} ${cognito.domain}`));
+  assert.doesNotMatch(headers["Content-Security-Policy"], /\*\.execute-api|localhost|staging/);
   assert.throws(() => parseHostingHeaders(policy, { environment: "production" }));
   assert.throws(() => renderHostingHeaders(template, { environment: "unreviewed" }));
   assert.equal(load(policy).applications[0].appRoot, "frontend");
 });
 
-test("exact staging proposal narrows the API without retiring root authority", () => {
+test("exact staging policy permits its own API and Cognito without production trust", () => {
   const exact = renderHostingHeaders(template, { environment: "staging", policy: "exact" });
   const headers = parseHostingHeaders(exact, { environment: "staging", policy: "exact" });
-  assert.ok(headers["Content-Security-Policy"].includes("https://0z0fpmukik.execute-api.us-east-1.amazonaws.com"));
+  const { apiOrigin, cognito } = reviewedPublicDeployments.staging;
+  assert.ok(headers["Content-Security-Policy"].split("; ").includes(`connect-src 'self' ${apiOrigin} ${cognito.domain}`));
+  assert.ok(!headers["Content-Security-Policy"].includes(reviewedPublicDeployments.production.apiOrigin));
   assert.doesNotMatch(headers["Content-Security-Policy"], /\*\.execute-api/);
   assert.throws(() => parseHostingHeaders(policy, { environment: "staging", policy: "exact" }));
 });
 
-test("production CLI cannot overwrite the checked-in staging artifact", async () => {
+test("the CLI requires explicit output and cannot recreate root header authority", async () => {
   const renderer = path.join(repositoryRoot, "frontend/scripts/render-hosting-headers.mjs");
-  for (const extra of [[], ["--output", path.join(repositoryRoot, "customHttp.yml")]]) {
-    const result = spawnSync(process.execPath, [renderer, "--environment", "production", ...extra], { encoding: "utf8" });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Production requires a separate explicit output/);
-    assert.equal(await readFile(path.join(repositoryRoot, "customHttp.yml"), "utf8"), policy);
+  for (const environment of ["staging", "production"]) {
+    for (const [extra, reason] of [[[], /explicit output path/], [["--output", formerRoot], /must remain absent/]]) {
+      const result = spawnSync(process.execPath, [renderer, "--environment", environment, ...extra], { encoding: "utf8" });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, reason);
+    }
   }
+  await assert.rejects(access(formerRoot), { code: "ENOENT" });
 });
 
 test("unreviewed Cognito domains and metadata cannot weaken the fixed hosted allowlist", () => {

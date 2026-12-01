@@ -15,7 +15,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:a11y": "vitest run src/test/accessibility.test.tsx",
-    "test:hosting-headers": "node --test scripts/render-hosting-headers.test.mjs",
+    "test:hosting-headers": "node --test scripts/render-hosting-headers.test.mjs scripts/public-deployment-projection.test.mjs",
     "test:hosting-build": "node --test scripts/verify-hosted-build.test.mjs",
     "verify:hosting-build": "node scripts/verify-hosted-build.mjs",
     "render:hosting-headers": "node scripts/render-hosting-headers.mjs",
@@ -35,7 +35,7 @@
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-hook-form": "7.82.0",
-    "react-router-dom": "7.18.2",
+    "react-router-dom": "7.18.7",
     "zod": "4.6.6"
   },
   "devDependencies": {

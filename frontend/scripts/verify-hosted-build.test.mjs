@@ -42,12 +42,32 @@ test("deployment artifact requires explicit public API/site URLs and the existin
   });
 });
 
-test("normal production publication is blocked by unbound target/root authority without a fixture escape", async () => {
+test("normal publication rejects unreviewed builds for either bound environment", async () => {
   await fixture(async (directory) => {
-    assert.equal(reviewedPublicDeployments.production, null);
-    await assert.rejects(verifyPublicationBuild(directory, { ...publicConfig, environment: "production" }), /root-header migration|unbound/);
+    assert.ok(reviewedPublicDeployments.production);
+    await assert.rejects(verifyPublicationBuild(directory, { ...publicConfig, environment: "production" }), /unbound or mismatched/);
     await assert.rejects(verifyPublicationBuild(directory, { ...publicConfig, environment: "staging" }), /unbound or mismatched/);
   });
+});
+
+test("each reviewed artifact requires redirects, CLOSED registration and no other deployment identity", async () => {
+  for (const [environment, other] of [["staging", "production"], ["production", "staging"]]) {
+    const binding = reviewedPublicDeployments[environment];
+    const config = { apiBaseUrl: binding.apiOrigin, siteUrl: binding.siteOrigin, workspaceMode: "demo", environment };
+    const publicFields = [binding.apiOrigin, binding.siteOrigin, ...Object.values(binding.cognito), binding.callbackUrl];
+    await fixture(async (directory) => {
+      await writeFile(path.join(directory, "index.html"), binding.siteOrigin);
+      const asset = path.join(directory, "assets/app.js");
+      await writeFile(asset, JSON.stringify(publicFields));
+      await assert.rejects(verifyPublicationBuild(directory, config), /redirect missing/);
+      await writeFile(asset, JSON.stringify([...publicFields, binding.logoutUrl]));
+      assert.equal((await verifyPublicationBuild(directory, config)).publishable, true);
+      const open = { ...reviewedPublicDeployments, [environment]: { ...binding, selfRegistrationEnabled: true } };
+      await assert.rejects(verifyHostedBuildFixture(directory, config, open), /registration closed/);
+      await writeFile(asset, JSON.stringify([...publicFields, binding.logoutUrl, reviewedPublicDeployments[other].apiOrigin]));
+      await assert.rejects(verifyPublicationBuild(directory, config), new RegExp(`contains ${other} identity`));
+    });
+  }
 });
 
 test("isolated fictional production artifact checks provider and rejects staging identity or missing metadata", async () => {
@@ -55,7 +75,8 @@ test("isolated fictional production artifact checks provider and rejects staging
     const options = { apiBaseUrl: fictionalProduction.apiOrigin, siteUrl: fictionalProduction.siteOrigin, workspaceMode: "demo", environment: "production" };
     const bindings = { staging: reviewedPublicDeployments.staging, production: fictionalProduction };
     await writeFile(path.join(directory, "index.html"), `<title>Fictional production fixture</title>${options.siteUrl}`);
-    const body = JSON.stringify([options.apiBaseUrl, options.siteUrl, ...Object.values(fictionalProduction.cognito)]);
+    const body = JSON.stringify([options.apiBaseUrl, options.siteUrl, ...Object.values(fictionalProduction.cognito),
+      fictionalProduction.callbackUrl, fictionalProduction.logoutUrl]);
     await writeFile(path.join(directory, "assets/app.js"), body);
     assert.equal((await verifyHostedBuildFixture(directory, options, bindings)).publishable, false);
     await writeFile(path.join(directory, "assets/app.js"), body + reviewedPublicDeployments.staging.apiOrigin);

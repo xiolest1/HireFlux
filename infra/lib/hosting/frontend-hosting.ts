@@ -12,7 +12,7 @@ const policyPaths = ['../../../frontend/src/publicDeploymentPolicy.mjs', '../../
 const policyPath = policyPaths.map((candidate) => path.resolve(__dirname, candidate)).find(existsSync);
 if (!policyPath) throw new Error('Shared public deployment/header policy is missing.');
 const { renderHostedHeaders } = require(policyPath) as {
-  renderHostedHeaders(environment: 'staging' | 'production', options?: { legacyStaging?: boolean }): string;
+  renderHostedHeaders(environment: 'staging' | 'production'): string;
 };
 
 // AWS's SPA expression, extended for the static extensions used by this Vite app.
@@ -55,12 +55,8 @@ export class FrontendHosting extends Construct {
       name: explicitResourceName(config, 'frontend'), repository: config.hosting.repositoryUrl,
       platform: 'WEB', accessToken,
       buildSpec: config.environmentName === 'production' ? PRODUCTION_FRONTEND_BUILD_SPEC : FRONTEND_BUILD_SPEC,
-      // Staging retains root YAML authority without an unnecessary App update.
-      // Production stays self-only while unbound; its header migration and
-      // publication remain separately gated.
-      ...(config.environmentName === 'production'
-        ? { customHeaders: renderHostedHeaders('production') }
-        : {}),
+      // Reviewed literal origins avoid an App → API → App reference cycle.
+      customHeaders: renderHostedHeaders(config.environmentName),
       environmentVariables: [{ name: 'AMPLIFY_MONOREPO_APP_ROOT', value: config.hosting.appRoot }],
       autoBranchCreationConfig: { enableAutoBranchCreation: false, enablePullRequestPreview: false },
       enableBranchAutoDeletion: false,
