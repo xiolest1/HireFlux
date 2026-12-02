@@ -4,8 +4,8 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { parseArgs } from "node:util";
-import { existsSync } from "node:fs";
 import { reviewedPublicDeployments, resolvePublicDeployment } from "../src/publicDeploymentPolicy.mjs";
+import { verifyWorkspaceHeaders, WorkspaceHeaderError } from "./verify-workspace-headers.mjs";
 
 async function scanHostedBuild(directory, { apiBaseUrl, siteUrl, workspaceMode }, fixtureOnly = false) {
   for (const value of [apiBaseUrl, siteUrl]) {
@@ -72,10 +72,13 @@ async function verifyBoundArtifact(directory, options, bindings, fixtureOnly = f
 }
 
 export async function verifyPublicationBuild(directory, options) {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-  if (options.environment === "production") assert.ok(!existsSync(path.join(root, "customHttp.yml")),
-    "Production publication blocked pending separately approved root-header migration");
-  return { ...await verifyBoundArtifact(directory, options, reviewedPublicDeployments), publishable: true };
+  const artifact = await verifyBoundArtifact(directory, options, reviewedPublicDeployments);
+  if (options.environment === "production") {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const workspace_headers = await verifyWorkspaceHeaders(root);
+    return { ...artifact, workspace_headers, publishable: true };
+  }
+  return { ...artifact, publishable: true };
 }
 
 // Explicit pure fixture input is available only to tests; no CLI or Vite override
@@ -97,4 +100,12 @@ async function main() {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main();
+  } catch (error) {
+    if (!(error instanceof WorkspaceHeaderError)) throw error;
+    process.stderr.write(`${JSON.stringify({ publishable: false, workspace_headers: error.evidence })}\n`);
+    process.exitCode = 1;
+  }
+}

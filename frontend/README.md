@@ -162,8 +162,12 @@ The monorepo build uses appRoot=frontend and matching static app-level
 AMPLIFY_MONOREPO_APP_ROOT, then nvm install/use 22, npm ci and npm run build.
 Artifacts are dist/**. The staging build spec is preserved. The production build
 spec additionally runs `node scripts/verify-hosted-build.mjs --publication
---environment production`; it must fail while production is unbound or root
-header authority remains. No Python/backend/infra install/build is involved.
+--environment production`. Production verification requires a Git checkout with
+the source tree and index free of a root `customHttp.yml`. A workspace-only copy
+must be a regular file that matches the complete reviewed production policy.
+The verifier reports the Git identity, file presence and policy comparison without
+printing the file contents. An operator independently verifies the stored App
+policy before release. No Python/backend/infra install/build is involved.
 
 To validate a deployment-style build from the repository root in Command Prompt:
 
