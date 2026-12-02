@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import process from "node:process";
 import test from "node:test";
+import { load } from "js-yaml";
 import { verifyHostedBuild, verifyPublicationBuild, verifyHostedBuildFixture } from "./verify-hosted-build.mjs";
-import { reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
+import { renderHostedHeaders, reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
 
 const publicConfig = { apiBaseUrl: "https://phase3e-example.execute-api.us-east-1.amazonaws.com",
   siteUrl: "https://main.phase3e-example.amplifyapp.com", workspaceMode: "demo" };
@@ -110,5 +113,170 @@ test("a stale build cannot pass if its endpoint differs from branch configuratio
     await assert.rejects(verifyHostedBuild(directory, {
       ...publicConfig, apiBaseUrl: "https://other-example.execute-api.us-east-1.amazonaws.com",
     }), /Expected public API URL missing/);
+  });
+});
+
+const production = reviewedPublicDeployments.production;
+const canonicalPolicy = renderHostedHeaders("production");
+const diagnostic = (result) => JSON.parse(result.status === 0 ? result.stdout : result.stderr).workspace_headers;
+
+async function productionWorkspace(run, { gitContext = "checkout", binding = production } = {}) {
+  await fixture(async (artifact) => {
+    const root = path.join(artifact, "checkout");
+    const frontend = path.join(root, "frontend");
+    await mkdir(path.join(frontend, "scripts"), { recursive: true });
+    await mkdir(path.join(frontend, "src"));
+    for (const name of ["scripts/verify-hosted-build.mjs", "scripts/verify-workspace-headers.mjs", "src/publicDeploymentPolicy.mjs"]) {
+      await copyFile(path.join(import.meta.dirname, "..", name), path.join(frontend, name));
+    }
+    const registry = JSON.parse(await readFile(path.join(import.meta.dirname, "../src/deployment-targets.json"), "utf8"));
+    registry.targets.production = binding;
+    await writeFile(path.join(frontend, "src/deployment-targets.json"), JSON.stringify(registry));
+    await symlink(path.resolve(import.meta.dirname, "../node_modules"), path.join(frontend, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir");
+    const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "commit.gpgsign=false", ...args], { cwd: root, stdio: "pipe", encoding: "utf8" }).trim();
+    if (gitContext === "checkout") {
+      git("init", "-q");
+      git("add", "--", "frontend/scripts", "frontend/src");
+      git("commit", "-qm", "Publication fixture");
+    } else if (gitContext === "parent") git("init", "-q", artifact);
+    const dist = path.join(frontend, "dist");
+    await mkdir(path.join(dist, "assets"), { recursive: true });
+    await writeFile(path.join(dist, "index.html"), production.siteOrigin);
+    const javascript = path.join(dist, "assets/app.js");
+    await writeFile(javascript, JSON.stringify([production.apiOrigin, ...Object.values(production.cognito),
+      production.callbackUrl, production.logoutUrl]));
+    const verify = () => spawnSync(process.execPath, ["scripts/verify-hosted-build.mjs", "--publication", "--environment", "production"], {
+      cwd: frontend, encoding: "utf8", env: { ...process.env, VITE_PUBLIC_SITE_URL: production.siteOrigin,
+        VITE_API_BASE_URL: production.apiOrigin, VITE_WORKSPACE_MODE: "demo" },
+    });
+    await run({ header: path.join(root, "customHttp.yml"), root, dist, git, verify });
+  });
+}
+
+function rejectedWorkspace(result, expected) {
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  const parsed = JSON.parse(result.stderr);
+  assert.equal(parsed.publishable, false);
+  assert.equal(parsed.workspace_headers.result, expected);
+  return parsed.workspace_headers;
+}
+
+test("production verifies the checkout and accepts an absent root or the exact workspace-only policy", async () => {
+  await productionWorkspace(async ({ header, git, verify }) => {
+    const absent = verify();
+    assert.equal(absent.status, 0, absent.stderr);
+    assert.equal(diagnostic(absent).result, "absent");
+    assert.equal(diagnostic(absent).path_present, false);
+    for (const content of [canonicalPolicy, JSON.stringify(load(canonicalPolicy))]) {
+      await writeFile(header, content);
+      const result = verify();
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(JSON.parse(result.stdout).publishable);
+      const evidence = diagnostic(result);
+      assert.equal(evidence.result, "approved_workspace_policy");
+      assert.equal(evidence.commit, git("rev-parse", "HEAD"));
+      assert.equal(evidence.path_present, true);
+      assert.equal(evidence.policy_matches, true);
+      assert.equal(evidence.tracked, false);
+      assert.equal(evidence.in_index, false);
+      assert.equal(evidence.file_type, "regular");
+      assert.equal(evidence.actual_sha256 === evidence.expected_canonical_sha256, content === canonicalPolicy);
+    }
+  });
+});
+
+test("the exact policy is still rejected when staged or committed, including a staged removal", async () => {
+  await productionWorkspace(async ({ header, git, verify }) => {
+    await writeFile(header, canonicalPolicy);
+    git("add", "--", "customHttp.yml");
+    assert.equal(rejectedWorkspace(verify(), "staged_root_header_policy").staged, true);
+    git("commit", "-qm", "Tracked root override fixture");
+    assert.equal(rejectedWorkspace(verify(), "tracked_root_header_policy").tracked, true);
+    git("rm", "--", "customHttp.yml");
+    assert.equal(rejectedWorkspace(verify(), "tracked_root_header_policy").path_present, false);
+  });
+});
+
+test("production rejects incorrect or ambiguous workspace policies without printing contents", async (suite) => {
+  const altered = (update) => {
+    const policy = load(canonicalPolicy);
+    const app = policy.applications[0];
+    update(app.customHeaders[0].headers, app, policy);
+    return JSON.stringify(policy);
+  };
+  const cases = {
+    "staging policy": renderHostedHeaders("staging"),
+    "API Gateway wildcard": canonicalPolicy.replace(production.apiOrigin, "https://*.execute-api.us-east-1.amazonaws.com"),
+    "loopback origin": canonicalPolicy.replace(production.apiOrigin, "http://127.0.0.1:8000"),
+    "unexpected external origin": canonicalPolicy.replace(production.apiOrigin, "https://external.example.invalid"),
+    "missing header": altered((headers) => headers.shift()),
+    "weakened CSP": canonicalPolicy.replace("frame-ancestors 'none'", "frame-ancestors *"),
+    "extra application": altered((headers, app, policy) => policy.applications.push(app)),
+    "extra rule": altered((headers, app) => app.customHeaders.push(app.customHeaders[0])),
+    "extra rule field": altered((headers, app) => { app.customHeaders[0].unexpected = "synthetic-diagnostic-sentinel"; }),
+    "duplicate header name": altered((headers) => headers.push(headers[0])),
+    "duplicate YAML key": `${canonicalPolicy}applications: []\n`,
+    "multiple YAML documents": `${canonicalPolicy}---\n${canonicalPolicy}`,
+    "malformed YAML": "applications: [synthetic-diagnostic-sentinel",
+    "explicit YAML anchor": canonicalPolicy.replace("applications:", "applications: &synthetic-diagnostic-sentinel"),
+  };
+  await productionWorkspace(async ({ header, verify }) => {
+    for (const [name, content] of Object.entries(cases)) await suite.test(name, async () => {
+      await writeFile(header, content);
+      const result = verify();
+      const reason = /YAML/.test(name) ? "malformed_workspace_policy" : "workspace_policy_mismatch";
+      const evidence = rejectedWorkspace(result, reason);
+      assert.match(evidence.actual_sha256, /^[a-f0-9]{64}$/);
+      assert.ok(!result.stderr.includes("synthetic-diagnostic-sentinel"));
+    });
+  });
+});
+
+test("production rejects directory and symbolic-link substitutions before reading", async () => {
+  await productionWorkspace(async ({ header, root, verify }) => {
+    await mkdir(header);
+    assert.equal(rejectedWorkspace(verify(), "unexpected_workspace_file_type").file_type, "directory");
+    await rmdir(header);
+    const target = path.join(root, "ordinary-directory");
+    await mkdir(target);
+    await symlink(target, header, process.platform === "win32" ? "junction" : "dir");
+    const evidence = rejectedWorkspace(verify(), "unexpected_workspace_file_type");
+    assert.equal(evidence.file_type, "symlink");
+    assert.equal(evidence.actual_sha256, null);
+  });
+});
+
+test("production requires the actual repository root and an established Git context", async () => {
+  await productionWorkspace(({ verify }) => {
+    rejectedWorkspace(verify(), "wrong_repository_root");
+  }, { gitContext: "parent" });
+  await productionWorkspace(({ verify }) => {
+    rejectedWorkspace(verify(), "unverifiable_git_context");
+  }, { gitContext: "absent" });
+});
+
+test("the production CLI still rejects an unbound target, open registration and unsafe build artifacts", async () => {
+  await productionWorkspace(({ verify }) => {
+    const result = verify();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Publication target remains unbound/);
+  }, { binding: null });
+  await productionWorkspace(({ verify }) => {
+    const result = verify();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /candidate must keep registration closed/);
+  }, { binding: { ...production, selfRegistrationEnabled: true } });
+  await productionWorkspace(async ({ dist, verify }) => {
+    const extra = path.join(dist, "assets/extra.js");
+    for (const [contents, message] of [[reviewedPublicDeployments.staging.apiOrigin, /contains staging identity/],
+      ["https://localhost:8000/", /Forbidden material/], ["AWS_SECRET_ACCESS_KEY=synthetic-private", /Forbidden material/]]) {
+      await writeFile(extra, contents);
+      const result = verify();
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
+    }
   });
 });
