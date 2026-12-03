@@ -1,5 +1,5 @@
 import { ArrowRight, Sparkles } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useWorkspaceSession } from "../auth/workspaceSessionContext";
 import { safeWorkspaceReturnPath } from "../auth/workspaceReturnPath";
@@ -36,7 +36,8 @@ export function LandingPage() {
   const localMode = import.meta.env.DEV && controller.adapterId === "local";
   const configurationBlocked = controller.adapterId === undefined;
   const persistent = state.status === "ready" && state.workspace.identityKind === "PERSISTENT";
-  const registrationAvailable = controller.accountEntryAvailable && controller.authenticationConfiguration?.cognito?.self_registration_enabled === true;
+  const signupAvailability = useSyncExternalStore(controller.subscribeSignupAvailability, controller.getSignupAvailability);
+  const registrationAvailable = signupAvailability === "open";
   const routeState = locationState(location.state);
   const [actionOrigin, setActionOrigin] = useState<"hero" | "coda" | null>(null);
   const closingOwnerRef = useRef<ConnectedClosingOwner | null>(null);
@@ -44,6 +45,11 @@ export function LandingPage() {
   const registerClosingOwner = useCallback((owner: ConnectedClosingOwner | null) => {
     closingOwnerRef.current = owner;
   }, []);
+  useEffect(() => {
+    const refresh = () => { void controller.refreshSignupAvailability(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [controller]);
   const {
     currentReducedMotion,
     heroMotionEligible,
@@ -73,10 +79,11 @@ export function LandingPage() {
   }
 
   async function enterAccount(signup = false) {
-    if (controller.hasUnsavedChanges && !window.confirm("Discard unsaved changes and continue to account sign-in? Saved data stays on the server.")) return;
+    const confirmDiscard = () => window.confirm("Discard unsaved changes and continue to account sign-in? Saved data stays on the server.");
+    if (!signup && controller.hasUnsavedChanges && !confirmDiscard()) return;
     setActionOrigin("hero");
     try {
-      if (signup) await controller.beginSignUp(routeState.from ?? "/dashboard", { discard: true });
+      if (signup) await controller.beginSignUp(routeState.from ?? "/dashboard", { confirmDiscard });
       else await controller.beginSignIn(routeState.from ?? "/dashboard", { discard: true });
     } catch { /* Controller exposes a privacy-safe error. */ }
   }
@@ -131,7 +138,7 @@ export function LandingPage() {
               {isCreating && controller.adapterId === "cognito" ? <p role="status" className="mt-3 text-sm text-ink-muted">Opening secure account access…</p> : null}
               {!localMode && controller.accountEntryAvailable ? <section aria-label="Account access" className="mt-6 max-w-xl space-y-3">
                 {persistent && controller.demoEntryAvailable ? <Button variant="secondary" disabled={isCreating} onClick={() => void switchToDemo()}>Try Demo</Button> : null}
-                <p className="text-sm text-ink-muted">{registrationAvailable ? "Create a private workspace with records saved across sign-outs. Cognito handles credentials and email verification. Demo records do not transfer." : "Account registration is closed. Existing supervised testers can sign in; password recovery stays with Cognito."}</p>
+                <p className="text-sm text-ink-muted">{registrationAvailable ? "Create a private workspace with records saved across sign-outs. Cognito handles credentials and email verification. Demo records do not transfer." : signupAvailability === "closed" ? "Account registration is closed. Existing supervised testers can sign in; password recovery stays with Cognito." : "Account registration is unavailable. Existing accounts can still sign in."}</p>
                 {controller.authenticationConfiguration?.account_data_policy === "disposable_staging" ? <p role="note" className="rounded-lg border border-line p-3 text-sm">Supervised staging evaluation only. Use fictional application data. Accounts retain records across sign-outs, but the staging database is disposable and does not guarantee backup or recovery.</p> : null}
               </section> : null}
               {controller.authenticationConfigurationError ? <section className="mt-6 max-w-xl space-y-3" aria-label="Account configuration unavailable"><p role="status">Workspace configuration could not be loaded. Demo and account entry are disabled until it is verified.</p><Button variant="secondary" onClick={() => void controller.retryAuthenticationConfiguration()}>Retry account configuration</Button></section> : null}

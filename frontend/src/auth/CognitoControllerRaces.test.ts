@@ -5,7 +5,7 @@ import { createQueryClient } from "../app/queryClient";
 import { STAGING_COGNITO_ORIGIN } from "../securityHeaders";
 import { CognitoSessionAdapter } from "./cognitoSessionAdapter";
 import { loadDemoSession, saveDemoSession } from "./sessionStore";
-import { StaleSessionError, WorkspaceSessionController, type ControllerOptions } from "./workspaceSessionController";
+import { ACCOUNT_DELETION_NOTICE, StaleSessionError, WorkspaceSessionController, type ControllerOptions } from "./workspaceSessionController";
 
 const SELECTED = "hireflux.selected-workspace.v1";
 const USER = "hireflux.cognito.user.v1";
@@ -22,6 +22,7 @@ const hybrid: AuthConfiguration = {
     self_registration_enabled: false,
   },
 };
+const open = { ...hybrid, cognito: { ...hybrid.cognito!, self_registration_enabled: true } };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -39,7 +40,7 @@ function managedController(options: ControllerOptions) {
 function accountFactory() {
   return vi.fn<NonNullable<ControllerOptions["accountFactory"]>>((config, failed, refreshing) => {
     const account = new CognitoSessionAdapter(config, failed, refreshing);
-    vi.spyOn(account, "begin").mockResolvedValue(`${config.domain}/oauth2/authorize`);
+    vi.spyOn(account, "begin");
     vi.spyOn(account, "callback").mockRejectedValue(new Error("Canceled callback must not run."));
     vi.spyOn(account, "restore").mockResolvedValue(null);
     vi.spyOn(account, "clear");
@@ -62,13 +63,19 @@ afterEach(() => {
 describe("Cognito controller configuration and cancellation fences", () => {
   it("serializes signup clicks and passes an explicit signup intent once", async () => {
     const config = deferred<AuthConfiguration>(), factory = accountFactory(), navigate = vi.fn();
-    const controller = managedController({ loadConfiguration: () => config.promise, accountFactory: factory, navigateExternal: navigate });
+    const load = vi.fn().mockResolvedValueOnce(open).mockReturnValueOnce(config.promise);
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
     const first = controller.beginSignUp("/settings");
     expect(controller.beginSignUp("/settings")).toBe(first);
-    config.resolve({ ...hybrid, cognito: { ...hybrid.cognito!, self_registration_enabled: true } });
+    expect(factory.mock.results[0].value.begin).not.toHaveBeenCalled();
+    config.resolve(open);
     await first;
-    expect(factory.mock.results[0].value.begin).toHaveBeenCalledExactlyOnceWith(expect.anything(), "/settings", undefined, "signup");
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(factory.mock.results[0].value.begin).toHaveBeenCalledExactlyOnceWith(expect.anything(), "/settings", undefined, "signup", expect.anything());
     expect(navigate).toHaveBeenCalledOnce();
+    expect(new URL(navigate.mock.calls[0][0]).pathname).toBe("/signup");
+    await expect(controller.beginSignUp("/settings")).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
   });
 
   it("does not turn a concurrent Sign In into signup or merge a different sensitive intent", async () => {
@@ -84,12 +91,32 @@ describe("Cognito controller configuration and cancellation fences", () => {
 
   it("clears the attempted transaction after canceled provider navigation without demo fallback", async () => {
     const factory = accountFactory();
-    const controller = managedController({ loadConfiguration: async () => ({ ...hybrid, cognito: { ...hybrid.cognito!, self_registration_enabled: true } }), accountFactory: factory,
-      navigateExternal: () => { throw new Error("Synthetic blocked navigation"); } });
+    const navigate = vi.fn(() => { throw new Error("Synthetic blocked navigation"); });
+    const controller = managedController({ loadConfiguration: async () => open, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
     await expect(controller.beginSignUp()).rejects.toThrow();
+    expect(navigate).toHaveBeenCalledOnce();
     expect(factory.mock.results[0].value.clear).toHaveBeenCalled();
     expect(controller.getSnapshot().status).toBe("error");
     expect(loadDemoSession().session).toBeNull();
+  });
+
+  it.each(["origin", "client", "callback", "scope"])("blocks signup navigation if the adapter URL changes the trusted %s", async (field) => {
+    const factory = accountFactory(), navigate = vi.fn();
+    const controller = managedController({ loadConfiguration: async () => open, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    const account = factory.mock.results[0].value;
+    vi.mocked(account.begin).mockImplementation(async (...args: Parameters<CognitoSessionAdapter["begin"]>) => {
+      const destination = new URL(await CognitoSessionAdapter.prototype.begin.call(account, ...args));
+      if (field === "origin") destination.hostname = "other.example.invalid";
+      if (field === "client") destination.searchParams.set("client_id", "otherclient");
+      if (field === "callback") destination.searchParams.set("redirect_uri", "https://other.example.invalid/auth/callback");
+      if (field === "scope") destination.searchParams.set("scope", "openid email");
+      return destination.href;
+    });
+    await expect(controller.beginSignUp()).rejects.toMatchObject({ code: "OAUTH_SESSION_INVALID" });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(Object.keys(sessionStorage).filter((key) => key.startsWith("hireflux.cognito.transaction."))).toHaveLength(0);
   });
 
   it.each(["closed", "unsupported", "malformed", "unavailable"])("blocks %s signup at the controller boundary without demo fallback", async (fault) => {
@@ -98,23 +125,134 @@ describe("Cognito controller configuration and cancellation fences", () => {
       if (fault === "malformed" || fault === "unavailable") throw new ApiError("AUTH_CONFIGURATION_INVALID", "Configuration unavailable.");
       return fault === "unsupported" ? { ...hybrid, capabilities: ["demo"], cognito: undefined } : hybrid;
     }, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    const prior = controller.getSnapshot();
     await expect(controller.beginSignUp()).rejects.toBeInstanceOf(ApiError);
     expect(navigate).not.toHaveBeenCalled();
     for (const result of factory.mock.results) expect(result.value.begin).not.toHaveBeenCalled();
-    expect(controller.getSnapshot().status).toBe("error");
+    expect(controller.getSnapshot().scope).toBe(prior.scope);
+    expect(controller.getSnapshot().status).toBe(prior.status);
     expect(loadDemoSession().session).toBeNull();
   });
 
   it("cancels stale signup and permits a fresh Sign In without replaying the canceled intent", async () => {
     const config = deferred<AuthConfiguration>(), factory = accountFactory(), navigate = vi.fn();
-    const controller = managedController({ loadConfiguration: () => config.promise, accountFactory: factory, navigateExternal: navigate });
+    const load = vi.fn().mockResolvedValueOnce(open).mockReturnValueOnce(config.promise);
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
     const signup = controller.beginSignUp();
     const canceled = expect(signup).rejects.toBeInstanceOf(StaleSessionError);
     controller.leave();
     const signIn = controller.beginSignIn();
-    config.resolve({ ...hybrid, cognito: { ...hybrid.cognito!, self_registration_enabled: true } });
+    config.resolve(open);
     await canceled; await signIn;
     expect(factory.mock.results[0].value.begin).toHaveBeenCalledExactlyOnceWith(expect.anything(), "/dashboard", undefined, "signin");
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
+  it("coalesces passive refresh and ignores a stale OPEN after a fresh CLOSED action", async () => {
+    const stale = deferred<AuthConfiguration>(), factory = accountFactory(), navigate = vi.fn();
+    const load = vi.fn<(signal?: AbortSignal) => Promise<AuthConfiguration>>()
+      .mockResolvedValueOnce(open).mockReturnValueOnce(stale.promise).mockResolvedValueOnce(hybrid);
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    const first = controller.refreshSignupAvailability();
+    const second = controller.refreshSignupAvailability();
+    await Promise.resolve();
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await expect(controller.beginSignUp()).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
+    expect(load.mock.calls[1][0]?.aborted).toBe(true);
+    expect(controller.getSignupAvailability()).toBe("closed");
+    stale.resolve(open);
+    await Promise.all([first, second]);
+    expect(controller.getSignupAvailability()).toBe("closed");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it("ignores an OPEN refresh after replacing the session generation", async () => {
+    const stale = deferred<AuthConfiguration>(), factory = accountFactory();
+    const load = vi.fn().mockResolvedValueOnce(hybrid).mockReturnValueOnce(stale.promise);
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory });
+    await controller.initialize();
+    const before = controller.getSnapshot();
+    const refresh = controller.refreshSignupAvailability();
+    await Promise.resolve();
+    controller.leave();
+    stale.resolve(open);
+    await refresh;
+    expect(before.scope.isCurrent()).toBe(false);
+    expect(controller.getSignupAvailability()).toBe("closed");
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it.each(["network", "wrong provider", "missing registration", "closed"])("preserves active Demo, drafts, cache and storage on %s refresh", async (fault) => {
+    const factory = accountFactory(), navigate = vi.fn();
+    const demo = { access_token: "test.demo.credential.long.enough.123456", token_type: "Bearer" as const, expires_at: "2099-08-11T12:00:00Z" };
+    saveDemoSession(demo);
+    const load = vi.fn().mockResolvedValueOnce(open).mockImplementationOnce(async () => {
+      if (fault === "network") throw new ApiError("AUTH_CONFIGURATION_UNAVAILABLE", "Synthetic outage.");
+      if (fault === "wrong provider") return { ...open, cognito: { ...open.cognito, client_id: "otherclient" } };
+      if (fault === "missing registration") return { ...hybrid, cognito: { ...hybrid.cognito!, self_registration_enabled: undefined } };
+      return hybrid;
+    });
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    const prior = controller.getSnapshot();
+    expect(prior.status).toBe("ready");
+    prior.queryClient.setQueryData(["demo-only-fixture"], { fictional: true });
+    controller.registerUnsaved(prior.scope);
+    window.sessionStorage.setItem(ACCOUNT_DELETION_NOTICE, "synthetic-notice");
+    window.sessionStorage.setItem(TRANSACTION, "pre-existing-transaction");
+    const account = factory.mock.results[0].value;
+    vi.mocked(account.clear).mockClear();
+    const confirmDiscard = vi.fn(() => true);
+
+    await expect(controller.beginSignUp("/dashboard", { confirmDiscard })).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
+    expect(confirmDiscard).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toBe(prior);
+    expect(prior.scope.isCurrent()).toBe(true);
+    expect(prior.queryClient.getQueryData(["demo-only-fixture"])).toEqual({ fictional: true });
+    expect(controller.hasUnsavedChanges).toBe(true);
+    expect(loadDemoSession().session).toEqual(demo);
+    expect(window.sessionStorage.getItem(ACCOUNT_DELETION_NOTICE)).toBe("synthetic-notice");
+    expect(window.sessionStorage.getItem(TRANSACTION)).toBe("pre-existing-transaction");
+    expect(account.clear).not.toHaveBeenCalled();
+    expect(account.begin).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("preserves unsaved work after an approved signup decision expires during confirmation", async () => {
+    const factory = accountFactory(), navigate = vi.fn();
+    const controller = managedController({ loadConfiguration: async () => open, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    const prior = controller.getSnapshot();
+    controller.registerUnsaved(prior.scope);
+    let time = performance.now();
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    const confirmDiscard = vi.fn(() => { time += 10_001; return true; });
+    try {
+      await expect(controller.beginSignUp("/dashboard", { confirmDiscard })).rejects.toMatchObject({ code: "OAUTH_SIGNUP_DECISION_EXPIRED" });
+    } finally { clock.mockRestore(); }
+    expect(confirmDiscard).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot().scope).toBe(prior.scope);
+    expect(controller.hasUnsavedChanges).toBe(true);
+    expect(factory.mock.results[0].value.begin).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("opens signup on refresh without replacing the account management contract", async () => {
+    const factory = accountFactory(), navigate = vi.fn();
+    const load = vi.fn().mockResolvedValueOnce(hybrid).mockResolvedValue({ ...open, account_management_enabled: true });
+    const controller = managedController({ loadConfiguration: load, accountFactory: factory, navigateExternal: navigate });
+    await controller.initialize();
+    expect(controller.getSignupAvailability()).toBe("closed");
+    await controller.refreshSignupAvailability();
+    expect(controller.getSignupAvailability()).toBe("open");
+    expect(controller.authenticationConfiguration).toBe(hybrid);
+    await expect(controller.beginSignUp()).resolves.toBe(true);
+    expect(factory).toHaveBeenCalledOnce();
     expect(navigate).toHaveBeenCalledOnce();
   });
   it("never starts provider navigation after sign-in is canceled during configuration", async () => {

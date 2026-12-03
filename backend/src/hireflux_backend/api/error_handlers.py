@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from hireflux_backend.api.response_policy import prevent_api_response_storage
 from hireflux_backend.application.errors import (
     AccountManagementUnavailableError,
     AccountNotVerifiedError,
@@ -258,12 +259,15 @@ async def unexpected_exception_handler(request: Request, error: Exception) -> JS
         "Unhandled request error",
         extra={"request_id": _request_id(request), "error_type": type(error).__name__},
     )
-    return _response(
+    response = _response(
         request,
         500,
         "INTERNAL_ERROR",
         "An unexpected error occurred.",
     )
+    # Starlette sends unhandled errors outside the request middleware.
+    prevent_api_response_storage(request, response)
+    return response
 
 
 def _response(

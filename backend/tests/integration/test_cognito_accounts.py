@@ -48,11 +48,14 @@ def enable_test_issuance(client: Any) -> None:
                 "PK": "DEMO_ADMISSION#CONTROL",
                 "SK": "POLICY",
                 "entity_type": "DEMO_ISSUANCE_POLICY",
-                "schema_version": 1,
+                "schema_version": 2,
                 "enabled": True,
                 "version": 1,
                 "daily_limit": 10,
                 "minute_limit": 2,
+                "lease_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                "admission_ends_at": int(datetime.now(UTC).timestamp()) + 3_600,
+                "reservation_limit": 2,
             }
         ),
     )

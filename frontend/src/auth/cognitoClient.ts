@@ -5,6 +5,7 @@ import type { PublicCognitoConfiguration } from "../api/authConfiguration";
 import { CognitoSessionStore, type CognitoStoreGuard } from "./cognitoSessionStore";
 import { StaleSessionError, type SessionScope } from "./sessionGeneration";
 import { safeWorkspaceReturnPath } from "./workspaceReturnPath";
+import { registrationUnavailable, type SignupDecision } from "./signupDecision";
 
 Log.setLevel(Log.NONE);
 
@@ -106,13 +107,14 @@ export class CognitoClient {
     } catch { throw invalidSession(); }
   }
 
-  async begin(scope: SessionScope, returnPath = "/dashboard", sensitiveIntentId?: string, entry: "signin" | "signup" = "signin"): Promise<string> {
+  async begin(scope: SessionScope, returnPath = "/dashboard", sensitiveIntentId?: string, entry: "signin" | "signup" = "signin", decision?: SignupDecision): Promise<string> {
     try {
-      if (entry === "signup" && (this.config.self_registration_enabled !== true || sensitiveIntentId)) {
-        throw new ApiError("ACCOUNT_REGISTRATION_CLOSED", "Account registration is unavailable. You can still sign in to an existing account.");
-      }
       const target = safeWorkspaceReturnPath(returnPath);
       if (!target) throw new ApiError("OAUTH_RETURN_PATH_INVALID", "Choose a workspace page, then start sign-in again.");
+      if (entry === "signup") {
+        if (!decision || sensitiveIntentId) throw registrationUnavailable();
+        decision.consume(scope, this.config);
+      }
       const guard = this.store.prepareLogin(scope);
       const request = await this.sdk(scope).createSigninRequest({
         request_type: "si:r", prompt: "login", nonce: crypto.randomUUID(),
@@ -122,7 +124,10 @@ export class CognitoClient {
       // Reuse the SDK transaction verbatim; only the documented browser page changes.
       const destination = new URL(request.url);
       if (destination.origin !== this.config.domain || destination.pathname !== "/oauth2/authorize") throw invalidSession();
-      if (entry === "signup") destination.pathname = "/signup";
+      if (entry === "signup") {
+        decision?.assertCurrent(scope, this.config);
+        destination.pathname = "/signup";
+      }
       return destination.href;
     } catch (error) { return safeError(error); }
   }

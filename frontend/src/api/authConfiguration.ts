@@ -10,7 +10,6 @@ export interface PublicCognitoConfiguration {
   client_id: string;
   domain: string;
   scopes: readonly string[];
-  self_registration_enabled?: boolean;
 }
 
 const cognitoSchema = z.strictObject({
@@ -18,7 +17,7 @@ const cognitoSchema = z.strictObject({
   client_id: z.string().regex(/^[A-Za-z0-9]{1,128}$/),
   domain: z.string().regex(/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.auth\.us-east-1\.amazoncognito\.com$/),
   scopes: z.tuple([z.literal("openid"), z.literal("email"), z.literal("profile")]),
-  self_registration_enabled: z.boolean().default(false),
+  self_registration_enabled: z.unknown().optional().transform((value) => typeof value === "boolean" ? value : undefined),
 });
 export const authConfigurationSchema = z.strictObject({
   version: z.literal(1),
@@ -45,16 +44,12 @@ export function validateAuthConfiguration(value: unknown, siteOrigin = window.lo
   try {
     const binding = resolvePublicDeployment(siteOrigin, backendOrigin, import.meta.env.VITE_PUBLIC_SITE_URL?.trim(), bindings);
     if (binding) {
-      // Staging signup follows operator-controlled runtime policy; production stays pinned.
-      const registrationMatches = binding.environment === "staging" ||
-        config.cognito?.self_registration_enabled === binding.selfRegistrationEnabled;
       if (config.environment !== binding.environment ||
           config.capabilities.length !== binding.capabilities.length ||
           !config.capabilities.every((capability) => binding.capabilities.includes(capability)) ||
           config.cognito?.issuer !== binding.cognito.issuer ||
           config.cognito.client_id !== binding.cognito.clientId ||
-          config.cognito.domain !== binding.cognito.domain ||
-          !registrationMatches) throw new Error("Untrusted metadata.");
+          config.cognito.domain !== binding.cognito.domain) throw new Error("Untrusted metadata.");
     } else if (!["local", "test"].includes(config.environment) ||
         (config.cognito && config.cognito.domain !== STAGING_COGNITO_ORIGIN)) {
       throw new Error("Untrusted development metadata.");
@@ -96,16 +91,19 @@ async function boundedBody(response: Response, signal: AbortSignal): Promise<str
   } finally { signal.removeEventListener("abort", cancel); reader.releaseLock(); }
 }
 
-export async function loadAuthConfiguration(): Promise<AuthConfiguration> {
+export async function loadAuthConfiguration(signal?: AbortSignal): Promise<AuthConfiguration> {
   const abort = new AbortController();
+  const cancel = () => abort.abort();
   let timer: number | undefined;
   try {
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", cancel, { once: true });
     // apiOrigin validates the build/site/API tuple before any network activity.
     const backendOrigin = apiOrigin();
     return await Promise.race([
       (async () => {
         const response = await fetch(`${backendOrigin}/api/v1/auth/config`, {
-          headers: { Accept: "application/json" }, credentials: "omit", redirect: "error", signal: abort.signal,
+          headers: { Accept: "application/json" }, cache: "no-store", credentials: "omit", redirect: "error", signal: abort.signal,
         });
         if (response.status === 404 && isLoopbackOrigin(window.location.origin) && isLoopbackOrigin(backendOrigin)) return legacyDemoConfiguration();
         if (!response.ok) throw new ApiError("AUTH_CONFIGURATION_UNAVAILABLE", "Account configuration could not be loaded. Please retry when the service is available.", response.status);
@@ -116,5 +114,5 @@ export async function loadAuthConfiguration(): Promise<AuthConfiguration> {
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new ApiError("AUTH_CONFIGURATION_UNAVAILABLE", "Account configuration could not be loaded. You can retry without starting a workspace.");
-  } finally { window.clearTimeout(timer); }
+  } finally { window.clearTimeout(timer); signal?.removeEventListener("abort", cancel); }
 }

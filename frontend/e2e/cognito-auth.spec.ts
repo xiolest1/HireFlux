@@ -31,10 +31,12 @@ function token(claims: Record<string, unknown>): string {
 }
 
 async function fakeNetwork(context: BrowserContext, options: { badNonce?: boolean; revokeFailure?: boolean; selfRegistration?: boolean; accountManagement?: boolean; differentReauth?: boolean; finalizationReview?: boolean } = {}) {
-  const counts = { authorize: 0, signup: 0, code: 0, refresh: 0, revoke: 0, logout: 0, bootstrap: 0, demo: 0, pkceValidated: 0, deletion: 0, export: 0 };
+  const counts = { configuration: 0, authorize: 0, signup: 0, signupDenied: 0, code: 0, refresh: 0, revoke: 0, logout: 0, bootstrap: 0, demo: 0, pkceValidated: 0, deletion: 0, export: 0 };
   const unexpected: string[] = [];
   let flow: { challenge: string; nonce: string; state: string; used: boolean } | undefined;
   let callback = "";
+  let registration = options.selfRegistration ?? true;
+  let providerRegistrationAllowed = true;
   let credentialsInConsole = false;
   const captureConsole = (page: Page) => page.on("console", (message) => {
     credentialsInConsole ||= /fictional-once-code|fictional-refresh-family|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./.test(message.text());
@@ -55,9 +57,12 @@ async function fakeNetwork(context: BrowserContext, options: { badNonce?: boolea
     }
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     if (origin === API) {
-      if (url.pathname === "/api/v1/auth/config") return json({ version: 1, environment: "test", capabilities: ["demo", "cognito"],
-        account_data_policy: "local_development", account_management_enabled: options.accountManagement ?? false,
-        cognito: { issuer: ISSUER, client_id: CLIENT, domain: PROVIDER, scopes: ["openid", "email", "profile"], self_registration_enabled: options.selfRegistration ?? true } });
+      if (url.pathname === "/api/v1/auth/config") {
+        counts.configuration++;
+        return json({ version: 1, environment: "test", capabilities: ["demo", "cognito"],
+          account_data_policy: "local_development", account_management_enabled: options.accountManagement ?? false,
+          cognito: { issuer: ISSUER, client_id: CLIENT, domain: PROVIDER, scopes: ["openid", "email", "profile"], self_registration_enabled: registration } });
+      }
       if (url.pathname === "/api/v1/me/bootstrap") {
         counts.bootstrap++;
         if (!request.headers().authorization?.startsWith("Bearer ")) return json({ error: { code: "AUTHENTICATION_REQUIRED", message: "Mock account session required", request_id: "browser-fixture" } }, 401);
@@ -85,14 +90,19 @@ async function fakeNetwork(context: BrowserContext, options: { badNonce?: boolea
       return json({ error: { code: "MOCK_ROUTE_UNAVAILABLE", message: "Unexpected bounded fixture request", request_id: "browser-fixture" } }, 503);
     }
     if (url.pathname === "/oauth2/authorize" || url.pathname === "/signup") {
-      if (url.pathname === "/signup") counts.signup++;
-      else counts.authorize++;
       if (url.searchParams.get("redirect_uri") !== SITE + "/auth/callback" || url.searchParams.get("response_type") !== "code" ||
-          url.searchParams.get("code_challenge_method") !== "S256" || url.searchParams.get("client_id") !== CLIENT || !url.searchParams.get("nonce")) {
+          url.searchParams.get("code_challenge_method") !== "S256" || url.searchParams.get("client_id") !== CLIENT || !url.searchParams.get("nonce") || !url.searchParams.get("state")) {
         unexpected.push("invalid-mock-authorization-request");
         return route.fulfill({ status: 400, body: "Invalid fictional authorization request" });
       }
-      flow = { challenge: url.searchParams.get("code_challenge") ?? "", nonce: url.searchParams.get("nonce") ?? "", state: url.searchParams.get("state") ?? "", used: false };
+      const state = url.searchParams.get("state")!;
+      if (url.pathname === "/signup" && !providerRegistrationAllowed) {
+        counts.signupDenied++;
+        return route.fulfill({ status: 302, headers: { ...headers, location: `${SITE}/auth/callback?error=access_denied&state=${encodeURIComponent(state)}` } });
+      }
+      if (url.pathname === "/signup") counts.signup++;
+      else counts.authorize++;
+      flow = { challenge: url.searchParams.get("code_challenge") ?? "", nonce: url.searchParams.get("nonce") ?? "", state, used: false };
       callback = `${SITE}/auth/callback?code=fictional-once-code&state=${encodeURIComponent(flow.state)}`;
       if (url.pathname === "/signup") return route.fulfill({ contentType: "text/html", headers, body: `<!doctype html><html lang="en"><head><title>Fictional managed signup</title></head><body><main><h1>Fictional managed signup</h1><p>Offline provider fixture only. No account or email is created.</p><form id="verify"><label for="code">Fictional email confirmation code</label><input id="code" autocomplete="off"><button>Verify fictional email</button></form><p id="error" role="alert"></p><button id="resend">Resend fictional confirmation</button><p id="status" role="status"></p><a id="complete" hidden href="${callback.replaceAll("&", "&amp;")}">Complete fictional signup</a><script>document.getElementById('verify').onsubmit=function(e){e.preventDefault();if(document.getElementById('code').value==='123456'){document.getElementById('error').textContent='';document.getElementById('status').textContent='Fictional email verified';document.getElementById('complete').hidden=false;}else document.getElementById('error').textContent='Fictional code invalid or expired';};document.getElementById('resend').onclick=function(){document.getElementById('status').textContent='Fictional confirmation resent';this.disabled=true;};</script></main></body></html>` });
       return route.fulfill({ contentType: "text/html", headers, body: `<!doctype html><html><head><title>Fictional managed sign-in</title></head><body><main><h1>Fictional managed sign-in</h1><p>Offline provider fixture only. Cognito owns account creation and password recovery.</p><a href="#signup">Create account</a><a href="${callback.replaceAll("&", "&amp;")}">Complete fictional sign-in</a></main></body></html>` });
@@ -134,7 +144,9 @@ async function fakeNetwork(context: BrowserContext, options: { badNonce?: boolea
     unexpected.push("mock-provider:" + url.pathname);
     return route.abort("blockedbyclient");
   });
-  return { counts, unexpected, callback: () => callback, safeConsole: () => !credentialsInConsole };
+  return { counts, unexpected, callback: () => callback, safeConsole: () => !credentialsInConsole,
+    setRegistration: (enabled: boolean) => { registration = enabled; },
+    closeProviderRegistration: () => { providerRegistrationAllowed = false; } };
 }
 
 async function signInToSettings(page: Page, entry = "Sign In") {
@@ -167,9 +179,13 @@ test("signup confirmation errors recover without duplicate registration and reac
   await expect(page.getByRole("status")).toHaveText("Fictional confirmation resent");
   await page.getByLabel("Fictional email confirmation code").fill("123456");
   await page.getByRole("button", { name: "Verify fictional email" }).click();
+  network.setRegistration(false);
   await page.getByRole("link", { name: "Complete fictional signup" }).click();
   await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Record an application" })).toBeVisible();
+  const firstApplication = page.getByRole("main").getByRole("link", { name: "Add your first application", exact: true });
+  await expect(firstApplication).toBeVisible();
+  await expect(firstApplication).toHaveAttribute("href", "/applications/new");
+  await expect(page.getByText("0 active · 0 tracked", { exact: true })).toBeVisible();
   await expect(page.getByText("Your job search", { exact: true })).toBeVisible();
   await expect(page.getByText("Recorded demo search", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Explore the demo workspace" })).toHaveCount(0);
@@ -182,6 +198,56 @@ test("signup confirmation errors recover without duplicate registration and reac
   await expect(page.getByRole("button", { name: "Try Demo" })).toBeVisible();
   expect(network.counts.signup).toBe(1); expect(network.counts.code).toBe(1);
   expect(network.counts.demo).toBe(0); expect(network.unexpected).toEqual([]);
+});
+
+test("live registration closure blocks a stale button before OAuth and reopening only changes signup", async ({ page, context }) => {
+  const network = await fakeNetwork(context);
+  await page.goto("/");
+  const signup = page.getByRole("button", { name: "Create Account", exact: true });
+  const signIn = page.getByRole("banner").getByRole("button", { name: "Sign In" });
+  await expect(signup).toBeVisible();
+  network.setRegistration(false);
+  await signup.click();
+  await expect(signup).toHaveCount(0);
+  await expect(signIn).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Explore the Demo" }).first()).toBeEnabled();
+  expect(network.counts.signup).toBe(0);
+  expect(network.counts.authorize).toBe(0);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).some((key) => key.startsWith("hireflux.cognito.transaction.v1.")))).toBe(false);
+  network.setRegistration(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(signup).toBeVisible();
+  await expect(signIn).toBeEnabled();
+  expect(network.unexpected).toEqual([]);
+});
+
+test("provider closure after a fresh OPEN decision prevents signup and still permits returning Sign In", async ({ page, context }) => {
+  const network = await fakeNetwork(context);
+  await page.goto("/");
+  const signup = page.getByRole("button", { name: "Create Account", exact: true });
+  await expect(signup).toBeVisible();
+  const initialReads = network.counts.configuration;
+  let readsAtProvider = 0;
+  await page.route((url) => url.origin === PROVIDER && url.pathname === "/signup", async (route) => {
+    readsAtProvider = network.counts.configuration;
+    network.closeProviderRegistration();
+    network.setRegistration(false);
+    await route.fallback();
+  });
+
+  await signup.click();
+  await expect(page.getByText(/Sign-in was canceled/)).toBeVisible();
+  expect(readsAtProvider).toBe(initialReads + 1);
+  expect(network.counts).toMatchObject({ signupDenied: 1, signup: 0, authorize: 0, code: 0, bootstrap: 0, demo: 0 });
+  expect(await page.evaluate(() => Object.keys(sessionStorage).some((key) => key.startsWith("hireflux.cognito.transaction.v1.")))).toBe(false);
+
+  await page.goto("/");
+  await expect(signup).toHaveCount(0);
+  await page.getByRole("banner").getByRole("button", { name: "Sign In" }).click();
+  await page.getByRole("link", { name: "Complete fictional sign-in" }).click();
+  await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+  expect(network.counts).toMatchObject({ signupDenied: 1, signup: 0, authorize: 1, code: 1, bootstrap: 1, demo: 0 });
+  expect(network.unexpected).toEqual([]);
 });
 
 test("delayed signup expires safely and a fresh Sign In completes without reusing its code", async ({ page, context }) => {

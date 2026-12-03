@@ -1,4 +1,5 @@
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -6,9 +7,12 @@ from uuid import uuid4
 from botocore.exceptions import BotoCoreError, ClientError
 
 from hireflux_backend.application.demo_admission import (
+    ADMISSION_MARGIN_SECONDS,
     COUNTER_RETENTION_SECONDS,
     IDEMPOTENCY_RETENTION_SECONDS,
+    MAX_LEASE_SECONDS,
     DemoAdmission,
+    DemoAdmissionLease,
     DemoIssuancePolicy,
     integer,
 )
@@ -35,7 +39,6 @@ from hireflux_backend.infrastructure.dynamodb.mapping import (
 from hireflux_backend.infrastructure.dynamodb.table_schema import GSI2_NAME
 
 POLICY_KEY = {"PK": "DEMO_ADMISSION#CONTROL", "SK": "POLICY"}
-_POLICY_FIELDS = {"schema_version", "enabled", "version", "daily_limit", "minute_limit"}
 _ABSENT = "attribute_not_exists(PK) AND attribute_not_exists(SK)"
 
 
@@ -43,10 +46,15 @@ def counter_key(period: str, start: int) -> dict[str, str]:
     return {"PK": f"DEMO_ADMISSION#{period}#{start}", "SK": "COUNTER"}
 
 
+def lease_counter_key(lease_id: str) -> dict[str, str]:
+    return {"PK": f"DEMO_ADMISSION#LEASE#{lease_id}", "SK": "COUNTER"}
+
+
 class DynamoDemoWorkspaceRepository:
-    def __init__(self, client: Any, table_name: str) -> None:
+    def __init__(self, client: Any, table_name: str, *, reservation_client: Any = None) -> None:
         self._client = client
         self._table_name = table_name
+        self._reservation_client = client if reservation_client is None else reservation_client
 
     def _get(self, key: dict[str, str]) -> dict[str, Any] | None:
         try:
@@ -74,16 +82,15 @@ class DynamoDemoWorkspaceRepository:
         ) as error:
             raise DemoAdmissionUnavailableError() from error
 
-    def read_issuance_policy(self) -> dict[str, object] | None:
+    def read_issuance_policy(self) -> DemoIssuancePolicy | None:
         item = self._get(POLICY_KEY)
         if item is None:
             return None
-        if (
-            set(item) != {"PK", "SK", "entity_type", *_POLICY_FIELDS}
-            or item.get("entity_type") != "DEMO_ISSUANCE_POLICY"
-        ):
+        if item.get("entity_type") != "DEMO_ISSUANCE_POLICY":
             raise DemoAdmissionUnavailableError()
-        return {key: item[key] for key in _POLICY_FIELDS}
+        return DemoIssuancePolicy.from_record(
+            {name: value for name, value in item.items() if name not in {"PK", "SK", "entity_type"}}
+        )
 
     def find_reservation(
         self, idempotency_key: str, *, now: datetime
@@ -143,6 +150,7 @@ class DynamoDemoWorkspaceRepository:
         expires_at: int,
         idempotency_key: str | None,
         admission: DemoAdmission,
+        clock: Callable[[], datetime],
     ) -> DemoWorkspaceReservation:
         workspace = DemoWorkspace(
             workspace_id,
@@ -153,18 +161,7 @@ class DynamoDemoWorkspaceRepository:
             _hash_idempotency_key(idempotency_key),
             str(uuid4()),
         )
-        try:
-            counters = self._counters(admission)
-        except DemoQuotaExhaustedError:
-            # A same-key winner may have committed since the service's first read.
-            if idempotency_key:
-                previous = self.find_reservation(idempotency_key, now=issued_at)
-                if previous is not None:
-                    return previous
-            raise
-        # Do not pay for namespace discovery after a known exhausted budget.
-        self._assert_namespace_unused(workspace_id)
-        transactions = [self._policy_check(admission.policy), *counters]
+        transactions: list[dict[str, Any]] = []
         # Discovery rejects known collisions; exact conditions fence every known root.
         roots = [
             "PROFILE",
@@ -204,18 +201,29 @@ class DynamoDemoWorkspaceRepository:
                     }
                 }
             )
+        request_token = str(uuid4())
         try:
-            # The SDK repeats identical payload/token within a call. Durable application
-            # idempotency remains authoritative beyond the AWS token's ten-minute window.
-            response = self._client.transact_write_items(
-                TransactItems=transactions, ClientRequestToken=str(uuid4())
+            admission, checks = self._reservation_checks(admission, clock, workspace_id)
+        except (DemoQuotaExhaustedError, DemoIssuancePausedError):
+            # A same-key winner may have committed since the service's first read.
+            if idempotency_key:
+                previous = self.find_reservation(idempotency_key, now=clock())
+                if previous is not None:
+                    return previous
+            raise
+        try:
+            client = (
+                self._reservation_client if admission.policy.lease is not None else self._client
+            )
+            response = client.transact_write_items(
+                TransactItems=[*checks, *transactions], ClientRequestToken=request_token
             )
             if not _successful(response):
                 raise DemoAdmissionUncertainError()
         except (ClientError, BotoCoreError, DemoAdmissionUncertainError) as error:
             if idempotency_key:
                 try:
-                    existing = self.find_reservation(idempotency_key, now=issued_at)
+                    existing = self.find_reservation(idempotency_key, now=clock())
                 except DemoAdmissionUnavailableError as read_error:
                     raise DemoAdmissionUncertainError() from read_error
                 if existing is not None:
@@ -225,14 +233,16 @@ class DynamoDemoWorkspaceRepository:
                 current = self.read_issuance_policy()
                 if current is None and not admission.policy.local_default:
                     raise DemoIssuancePausedError() from error
-                if current is not None and not DemoIssuancePolicy.from_record(current).enabled:
+                if current is not None and not current.enabled:
                     raise DemoIssuancePausedError() from error
-                if (
-                    current is not None
-                    and DemoIssuancePolicy.from_record(current) != admission.policy
-                ):
+                if current is not None and current != admission.policy:
                     raise DemoAdmissionUnavailableError() from error
-                self._counters(admission)
+                latest = admission.resample(clock())
+                if policy_lease := admission.policy.lease:
+                    self._lease_counter(policy_lease)
+                if latest.minute_start == admission.minute_start:
+                    _, day_used, minute_used = self._counters(latest)
+                    latest.require_capacity(day_used, minute_used)
                 raise DemoAdmissionUnavailableError() from error
             if code in {
                 "ProvisionedThroughputExceededException",
@@ -244,6 +254,24 @@ class DynamoDemoWorkspaceRepository:
                 raise DemoAdmissionUnavailableError() from error
             raise DemoAdmissionUncertainError() from error
         return DemoWorkspaceReservation(workspace, is_new=True)
+
+    def _reservation_checks(
+        self, admission: DemoAdmission, clock: Callable[[], datetime], workspace_id: str
+    ) -> tuple[DemoAdmission, list[dict[str, Any]]]:
+        lease_checks = []
+        if admission.policy.lease is not None:
+            lease_checks.append(self._lease_counter(admission.policy.lease))
+        self._assert_namespace_unused(workspace_id)
+        current = admission.resample(clock())
+        # One refresh allows an ordinary UTC rollover without sending stale counters.
+        for _ in range(2):
+            counters, day_used, minute_used = self._counters(current)
+            dispatch = current.resample(clock())
+            if dispatch.minute_start == current.minute_start:
+                dispatch.require_capacity(day_used, minute_used)
+                return dispatch, [self._policy_check(dispatch), *lease_checks, *counters]
+            current = dispatch
+        raise DemoAdmissionUnavailableError()
 
     def _assert_namespace_unused(self, workspace_id: str) -> None:
         try:
@@ -271,34 +299,98 @@ class DynamoDemoWorkspaceRepository:
         except (ClientError, BotoCoreError) as error:
             raise DemoAdmissionUnavailableError() from error
 
-    def _policy_check(self, policy: DemoIssuancePolicy) -> dict[str, Any]:
+    def _policy_check(self, admission: DemoAdmission) -> dict[str, Any]:
+        policy = admission.policy
         check: dict[str, Any] = {"TableName": self._table_name, "Key": serialize_item(POLICY_KEY)}
         if policy.local_default:
             check["ConditionExpression"] = _ABSENT
         else:
+            expression = (
+                "entity_type = :kind AND schema_version = :schema AND enabled = :enabled "
+                "AND #version = :version AND daily_limit = :daily "
+                "AND minute_limit = :minute AND attribute_not_exists(expires_at)"
+            )
+            values = {
+                ":kind": "DEMO_ISSUANCE_POLICY",
+                ":schema": policy.schema_version,
+                ":enabled": True,
+                ":version": policy.version,
+                ":daily": policy.daily_limit,
+                ":minute": policy.minute_limit,
+            }
+            if lease := policy.lease:
+                expression += (
+                    " AND lease_id = :lease AND reservation_limit = :limit "
+                    "AND admission_ends_at = :deadline AND admission_ends_at > :threshold "
+                    "AND admission_ends_at <= :horizon"
+                )
+                values.update(
+                    {
+                        ":lease": lease.lease_id,
+                        ":limit": lease.reservation_limit,
+                        ":deadline": lease.admission_ends_at,
+                        ":threshold": admission.now + ADMISSION_MARGIN_SECONDS,
+                        ":horizon": admission.now + MAX_LEASE_SECONDS,
+                    }
+                )
+            else:
+                expression += (
+                    " AND attribute_not_exists(lease_id) "
+                    "AND attribute_not_exists(reservation_limit) "
+                    "AND attribute_not_exists(admission_ends_at)"
+                )
             check.update(
-                {
-                    "ConditionExpression": (
-                        "entity_type = :kind AND schema_version = :schema AND enabled = :enabled "
-                        "AND #version = :version AND daily_limit = :daily "
-                        "AND minute_limit = :minute AND attribute_not_exists(expires_at)"
-                    ),
-                    "ExpressionAttributeNames": {"#version": "version"},
-                    "ExpressionAttributeValues": serialize_item(
-                        {
-                            ":kind": "DEMO_ISSUANCE_POLICY",
-                            ":schema": 1,
-                            ":enabled": True,
-                            ":version": policy.version,
-                            ":daily": policy.daily_limit,
-                            ":minute": policy.minute_limit,
-                        }
-                    ),
-                }
+                ConditionExpression=expression,
+                ExpressionAttributeNames={"#version": "version"},
+                ExpressionAttributeValues=serialize_item(values),
             )
         return {"ConditionCheck": check}
 
-    def _counters(self, admission: DemoAdmission) -> list[dict[str, Any]]:
+    def _lease_counter(self, lease: DemoAdmissionLease) -> dict[str, Any]:
+        key = lease_counter_key(lease.lease_id)
+        item = self._get(key)
+        used = 0
+        values = {
+            ":kind": "DEMO_ADMISSION_LEASE_COUNTER",
+            ":deadline": lease.admission_ends_at,
+            ":limit": lease.reservation_limit,
+        }
+        condition = _ABSENT
+        if item is not None:
+            if (
+                set(item) != {*key, "entity_type", "admission_ends_at", "reservation_limit", "used"}
+                or item.get("entity_type") != values[":kind"]
+                or integer(item.get("admission_ends_at"), 1, 253_402_300_799)
+                != lease.admission_ends_at
+                or integer(item.get("reservation_limit"), 1, lease.reservation_limit)
+                != lease.reservation_limit
+            ):
+                raise DemoAdmissionUnavailableError()
+            used = integer(item.get("used"), 1, lease.reservation_limit)
+            if used == lease.reservation_limit:
+                raise DemoIssuancePausedError()
+            condition = (
+                "entity_type = :kind AND admission_ends_at = :deadline "
+                "AND reservation_limit = :limit AND #used = :previous "
+                "AND attribute_not_exists(expires_at)"
+            )
+            values[":previous"] = used
+        values[":next"] = used + 1
+        return {
+            "Update": {
+                "TableName": self._table_name,
+                "Key": serialize_item(key),
+                "UpdateExpression": (
+                    "SET entity_type = :kind, admission_ends_at = :deadline, "
+                    "reservation_limit = :limit, #used = :next"
+                ),
+                "ConditionExpression": condition,
+                "ExpressionAttributeNames": {"#used": "used"},
+                "ExpressionAttributeValues": serialize_item(values),
+            }
+        }
+
+    def _counters(self, admission: DemoAdmission) -> tuple[list[dict[str, Any]], int, int]:
         result = []
         counts = []
         for period, start, seconds in [
@@ -355,8 +447,7 @@ class DynamoDemoWorkspaceRepository:
                     }
                 }
             )
-        admission.require_capacity(counts[0], counts[1])
-        return result
+        return result, counts[0], counts[1]
 
     def mark_ready(self, workspace: DemoWorkspace) -> None:
         self._update_state(workspace, DemoWorkspaceState.READY, workspace.expires_at)

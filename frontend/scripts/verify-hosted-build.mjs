@@ -7,6 +7,8 @@ import { parseArgs } from "node:util";
 import { reviewedPublicDeployments, resolvePublicDeployment } from "../src/publicDeploymentPolicy.mjs";
 import { verifyWorkspaceHeaders, WorkspaceHeaderError } from "./verify-workspace-headers.mjs";
 
+const registrationCapabilityMarkers = ["/api/v1/auth/config", "self_registration_enabled", "OAUTH_SIGNUP_DECISION_EXPIRED"];
+
 async function scanHostedBuild(directory, { apiBaseUrl, siteUrl, workspaceMode }, fixtureOnly = false) {
   for (const value of [apiBaseUrl, siteUrl]) {
     const url = new URL(value);
@@ -68,7 +70,20 @@ async function verifyBoundArtifact(directory, options, bindings, fixtureOnly = f
       assert.ok(!text.includes(value), `Publication artifact contains ${otherEnvironment} identity`);
     }
   }
-  return { ...result, environment: options.environment, exact_target_and_provider: true, registration: "CLOSED" };
+  assert.ok(registrationCapabilityMarkers.every((marker) => text.includes(marker)),
+    "Runtime signup capability evidence missing from built JavaScript");
+  return {
+    ...result, environment: options.environment, exact_target_and_provider: true,
+    compiled_registration_default: "CLOSED", runtime_registration_capability: "bundle_markers_present",
+    live_backend_registration: "UNVERIFIED", live_cognito_admission: "UNVERIFIED", owner_authorized: false,
+  };
+}
+
+export function publicationReceiptFacts({ workspace_headers, ...artifact }) {
+  if (!workspace_headers) return artifact;
+  const headers = { ...workspace_headers };
+  delete headers.repository_root;
+  return { ...artifact, workspace_headers: headers };
 }
 
 export async function verifyPublicationBuild(directory, options) {

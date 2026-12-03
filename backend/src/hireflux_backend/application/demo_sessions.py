@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from hireflux_backend.application.demo_admission import DemoAdmission, DemoIssuancePolicy
 from hireflux_backend.application.errors import (
+    ConflictError,
     DemoAdmissionUncertainError,
     DemoIssuancePausedError,
     PersistenceError,
@@ -367,14 +368,12 @@ class DemoSessionService:
             previous = self._workspace_repository.find_reservation(idempotency_key, now=issued_at)
             if previous is not None:
                 return self._session_for_workspace(previous.workspace)
-        record = self._workspace_repository.read_issuance_policy()
-        if record is None:
+        policy = self._workspace_repository.read_issuance_policy()
+        if policy is None:
             if not self._local_issuance_compatibility:
                 raise DemoIssuancePausedError()
             policy = DemoIssuancePolicy(enabled=True, version=1, local_default=True)
-        else:
-            policy = DemoIssuancePolicy.from_record(record)
-        if not policy.enabled:
+        if policy.schema_version == 1 and not self._local_issuance_compatibility:
             raise DemoIssuancePausedError()
         expires_at = issued_at + self._ttl
         workspace_id = self._id_factory()
@@ -384,6 +383,7 @@ class DemoSessionService:
             expires_at=int(expires_at.timestamp()),
             idempotency_key=idempotency_key,
             admission=DemoAdmission.at(policy, issued_at),
+            clock=self._clock,
         )
         if not reservation.is_new:
             return self._session_for_workspace(reservation.workspace)
@@ -412,6 +412,8 @@ class DemoSessionService:
 
     def _session_for_workspace(self, workspace: DemoWorkspace) -> DemoSession:
         expires_at = datetime.fromtimestamp(workspace.expires_at, UTC)
+        if self._clock() >= expires_at:
+            raise ConflictError("The demo workspace has expired. Retry with a new Idempotency-Key.")
         token = self._token_issuer.issue(
             workspace_id=workspace.workspace_id,
             issued_at=workspace.issued_at,

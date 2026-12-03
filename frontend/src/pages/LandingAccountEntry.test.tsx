@@ -1,8 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthConfiguration } from "../api/authConfiguration";
 import { createQueryClient } from "../app/queryClient";
-import { CognitoSessionAdapter } from "../auth/cognitoSessionAdapter";
 import { WorkspaceSessionController } from "../auth/workspaceSessionController";
 import { STAGING_COGNITO_ORIGIN } from "../securityHeaders";
 import { renderApp } from "../test/renderApp";
@@ -16,20 +15,15 @@ const configuration: AuthConfiguration = {
 };
 afterEach(() => vi.unstubAllEnvs());
 
-function landing(enabled = true, unavailable = false, readyDemo = false) {
+function landing(enabled: boolean | (() => boolean) = true, unavailable = false, readyDemo = false) {
   vi.stubEnv("VITE_WORKSPACE_MODE", "demo");
   const navigate = vi.fn();
   const controller = new WorkspaceSessionController(undefined, createQueryClient, {
     loadConfiguration: async () => {
       if (unavailable) throw new Error("Synthetic configuration failure");
-      return { ...configuration, cognito: { ...configuration.cognito!, self_registration_enabled: enabled } };
+      return { ...configuration, cognito: { ...configuration.cognito!, self_registration_enabled: typeof enabled === "function" ? enabled() : enabled } };
     },
     navigateExternal: navigate,
-    accountFactory: (config, failed, refreshing) => {
-      const account = new CognitoSessionAdapter(config, failed, refreshing);
-      vi.spyOn(account, "begin").mockImplementation(async (_scope, _return, _sensitive, entry) => config.domain + (entry === "signup" ? "/signup" : "/oauth2/authorize"));
-      return account;
-    },
   });
   return { ...renderApp("/", { withSession: readyDemo, controller }), navigate };
 }
@@ -44,7 +38,7 @@ describe("integrated account and demo landing entry", () => {
     expect(within(screen.getByRole("banner")).getByRole("button", { name: "Sign In" })).toBeVisible();
     expect(screen.getByText(/Demo records do not transfer/)).toBeVisible();
     await user.click(signup);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(STAGING_COGNITO_ORIGIN + "/signup");
+    await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STAGING_COGNITO_ORIGIN + "/signup?")));
   });
 
   it("keeps header Sign In available when registration is closed", async () => {
@@ -54,7 +48,24 @@ describe("integrated account and demo landing entry", () => {
     expect(screen.getAllByRole("button", { name: "Explore the Demo" })[0]).toBeEnabled();
     button.focus(); expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(STAGING_COGNITO_ORIGIN + "/oauth2/authorize");
+    await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STAGING_COGNITO_ORIGIN + "/oauth2/authorize?")));
+  });
+
+  it("updates signup on window focus while leaving Demo and Sign In available", async () => {
+    let enabled = true;
+    const { controller } = landing(() => enabled);
+    expect(await screen.findByRole("button", { name: "Create Account" })).toBeVisible();
+    const scope = controller.getSnapshot().scope;
+    enabled = false;
+    fireEvent.focus(window);
+    expect(await screen.findByText(/Account registration is closed/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Create Account" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign In" })).toBeEnabled();
+    expect(screen.getAllByRole("button", { name: "Explore the Demo" })[0]).toBeEnabled();
+    enabled = true;
+    fireEvent.focus(window);
+    expect(await screen.findByRole("button", { name: "Create Account" })).toBeVisible();
+    expect(scope.isCurrent()).toBe(true);
   });
 
   it("disables both Demo and account entry on unverified configuration while keeping retry", async () => {
@@ -76,6 +87,6 @@ describe("integrated account and demo landing entry", () => {
     expect(prior.scope.isCurrent()).toBe(false);
     expect(prior.queryClient.getQueryCache().getAll()).toHaveLength(0);
     expect(getDemoSession()).toBeNull();
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(STAGING_COGNITO_ORIGIN + "/signup");
+    await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STAGING_COGNITO_ORIGIN + "/signup?")));
   });
 });

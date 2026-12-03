@@ -2,11 +2,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { verifyBackendArtifact } from '../backend/artifact';
+import { App } from 'aws-cdk-lib';
+import { PATH_METADATA_ENABLE_CONTEXT } from 'aws-cdk-lib/cx-api';
+import { verifyBackendArtifact, type BackendArtifact } from '../backend/artifact';
+import { productionRegistrationQualificationConfig, type RegistrationQualificationState } from '../config/environment';
+import { HireFluxStack } from '../hireflux-stack';
 import type { OfflineTemplate } from './update-contract';
 
 export const contentSha256 = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
@@ -118,26 +123,31 @@ function productionBinding(binding: ProductionBinding): void {
   }
 }
 
-/** Exact byte/content evidence is necessary, never sufficient owner authorization. */
-export function reviewReleaseTupleConsistency(evidence: {
+interface ReleaseTupleEvidence {
   binding: ProductionBinding | null;
-  repositoryRootHeaders: string | null;
   expectedTupleSha256: string;
   tuple: {
     sourceSnapshotSha256: string; backendZipSha256: string; templateSha256: string;
     iamPolicySha256: string; frontendContentsSha256: string; headerPolicySha256: string;
     bindingSha256: string; publicationScanReceiptSha256: string;
   };
-}) {
+}
+
+function verifyReleaseTuple(evidence: ReleaseTupleEvidence): void {
   assert.ok(evidence.binding, 'Production identities remain unbound.');
   productionBinding(evidence.binding);
   assert.equal(evidence.binding.selfRegistrationEnabled, false, 'Initial publication stays CLOSED.');
-  assert.equal(evidence.repositoryRootHeaders, null, 'Repository root header authority must be separately retired before production publication.');
   for (const value of Object.values(evidence.tuple)) hash(value);
   assert.equal(contentSha256(JSON.stringify(evidence.binding)), evidence.tuple.bindingSha256,
     'Binding evidence does not match the reviewed target.');
   hash(evidence.expectedTupleSha256);
   assert.equal(contentSha256(JSON.stringify(evidence.tuple)), evidence.expectedTupleSha256, 'Release components changed.');
+}
+
+/** Exact byte/content evidence is necessary, never sufficient owner authorization. */
+export function reviewReleaseTupleConsistency(evidence: ReleaseTupleEvidence & { repositoryRootHeaders: string | null }) {
+  assert.equal(evidence.repositoryRootHeaders, null, 'Repository root header authority must be separately retired before production publication.');
+  verifyReleaseTuple(evidence);
   return { review: 'OFFLINE_RELEASE_TUPLE_CONSISTENCY', publicationQualified: false, awsAuthorization: false } as const;
 }
 
@@ -153,9 +163,7 @@ export async function reviewProductionPublication(evidence: {
   const policy = require(join(root, 'frontend/src/publicDeploymentPolicy.mjs'));
   const binding = policy.reviewedPublicDeployments.production as ProductionBinding | null;
   assert.ok(binding, 'Canonical production identities remain unbound.');
-  const rootHeaders = join(root, 'customHttp.yml');
-  reviewReleaseTupleConsistency({ ...evidence, binding,
-    repositoryRootHeaders: existsSync(rootHeaders) ? readFileSync(rootHeaders, 'utf8') : null });
+  verifyReleaseTuple({ ...evidence, binding });
   const zip = verifyBackendArtifact(root, evidence.backendZip);
   assert.equal(zip.sha256, evidence.tuple.backendZipSha256);
   assert.equal(contentSha256(evidence.templateJson), evidence.tuple.templateSha256);
@@ -172,9 +180,11 @@ export async function reviewProductionPublication(evidence: {
   assert.equal(contentSha256(evidence.sourceSnapshotJson), evidence.tuple.sourceSnapshotSha256);
   const snapshot = JSON.parse(evidence.sourceSnapshotJson);
   assert.equal(snapshot.schemaVersion, 1);
-  assert.equal(snapshot.head, execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim());
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
+  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', ...args], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(snapshot.head, git('rev-parse', '--verify', 'HEAD^{commit}').trim());
   assert.ok(snapshot.files && typeof snapshot.files === 'object' && !Array.isArray(snapshot.files) && Object.keys(snapshot.files).length > 0);
-  const inventory = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' });
+  const inventory = git('ls-files', '--cached', '--others', '--exclude-standard', '-z');
   assert.ok(inventory.endsWith('\0'), 'Incomplete source inventory output.');
   assertCompleteSourceInventory(Object.keys(snapshot.files), inventory.slice(0, -1).split('\0'));
   for (const [name, expected] of Object.entries(snapshot.files)) {
@@ -201,70 +211,62 @@ export async function reviewProductionPublication(evidence: {
   visit(directory);
   assert.equal(contentSha256(JSON.stringify(contents)), evidence.tuple.frontendContentsSha256);
   const scanner = await import(pathToFileURL(join(root, 'frontend/scripts/verify-hosted-build.mjs')).href);
+  // The production scanner applies the exact Git/index and workspace-file authority checks.
   const receipt = await scanner.verifyPublicationBuild(directory, { environment: 'production',
     apiBaseUrl: binding.apiOrigin, siteUrl: binding.siteOrigin, workspaceMode: 'demo' });
-  assert.equal(contentSha256(JSON.stringify(receipt)), evidence.tuple.publicationScanReceiptSha256);
+  assert.equal(receipt.workspace_headers.commit, snapshot.head, 'Workspace Git identity changed during qualification.');
+  assert.equal(contentSha256(JSON.stringify(scanner.publicationReceiptFacts(receipt))), evidence.tuple.publicationScanReceiptSha256);
   return { review: 'OFFLINE_BOUND_PRODUCTION_PUBLICATION', publicationQualified: true, awsAuthorization: false } as const;
 }
 
-/** Future target-bound paired activation review; normal CDK configuration stays CLOSED.
- * Actual production IDs, accepted deployed baseline and prerequisite receipts must
- * first be obtained and owner-reviewed in later explicitly authorized gates.
- */
-export function reviewProductionActivation(input: {
-  intent: 'OPEN_PRODUCTION_SELF_REGISTRATION';
+interface ProductionActivationIdentity {
+  intent: 'QUALIFY_PRODUCTION_REGISTRATION_OFFLINE';
   target: { account: string; region: 'us-east-1'; stackName: 'hireflux-production'; poolId: string; clientId: string };
-  closedTemplateJson: string; proposedTemplateJson: string;
-  closedTemplateSha256: string; proposedTemplateSha256: string;
-  backendZipSha256: string;
   acceptedDeploymentJson: string; acceptedDeploymentSha256: string;
-  closedBinding: ProductionBinding; proposedBinding: ProductionBinding;
-  closedBindingSha256: string; proposedBindingSha256: string; proposedFrontendContentsSha256: string;
+  acceptedClosedTemplateSha256: string;
   prerequisites: { recoverySha256: string; realAccountsSha256: string; operationsSha256: string; privacySha256: string };
-}) {
-  assert.equal(input.intent, 'OPEN_PRODUCTION_SELF_REGISTRATION');
+}
+
+interface ProductionActivationBaseline extends ProductionActivationIdentity {
+  closedTemplateJson: string;
+  closedBinding: ProductionBinding;
+  expectedTupleSha256: string;
+  tuple: ReleaseTupleEvidence['tuple'];
+}
+
+function reviewProductionActivationBaseline(input: ProductionActivationBaseline) {
+  assert.equal(input.intent, 'QUALIFY_PRODUCTION_REGISTRATION_OFFLINE');
   assert.match(input.target.account, /^\d{12}$/); assert.equal(input.target.region, 'us-east-1');
   assert.equal(input.target.stackName, 'hireflux-production');
-  for (const value of [input.closedTemplateSha256, input.proposedTemplateSha256,
-    input.acceptedDeploymentSha256,
-    input.backendZipSha256,
-    input.closedBindingSha256, input.proposedBindingSha256, input.proposedFrontendContentsSha256,
+  for (const value of [input.acceptedDeploymentSha256, input.acceptedClosedTemplateSha256,
     input.prerequisites.recoverySha256, input.prerequisites.realAccountsSha256,
     input.prerequisites.operationsSha256, input.prerequisites.privacySha256]) hash(value);
-  assert.equal(contentSha256(input.closedTemplateJson), input.closedTemplateSha256);
-  assert.equal(contentSha256(input.proposedTemplateJson), input.proposedTemplateSha256);
+  verifyReleaseTuple({ ...input, binding: input.closedBinding });
   assert.equal(contentSha256(input.acceptedDeploymentJson), input.acceptedDeploymentSha256);
-  assert.equal(contentSha256(JSON.stringify(input.closedBinding)), input.closedBindingSha256);
-  assert.equal(contentSha256(JSON.stringify(input.proposedBinding)), input.proposedBindingSha256);
-  productionBinding(input.closedBinding); productionBinding(input.proposedBinding);
-  assert.equal(input.closedBinding.selfRegistrationEnabled, false);
-  assert.equal(input.proposedBinding.selfRegistrationEnabled, true);
   assert.equal(input.closedBinding.cognito.issuer, `https://cognito-idp.us-east-1.amazonaws.com/${input.target.poolId}`);
   assert.equal(input.closedBinding.cognito.clientId, input.target.clientId);
-  assert.deepEqual({ ...input.proposedBinding, selfRegistrationEnabled: false }, input.closedBinding);
   const before = JSON.parse(input.closedTemplateJson) as OfflineTemplate;
   reviewSharedProductionCreate(input.closedTemplateJson, {
-    templateSha256: input.closedTemplateSha256, backendZipSha256: input.backendZipSha256,
+    templateSha256: input.tuple.templateSha256, backendZipSha256: input.tuple.backendZipSha256,
   });
-  const after = JSON.parse(input.proposedTemplateJson) as OfflineTemplate;
   assert.equal(before.Metadata?.HireFlux?.environmentName, 'production');
   assert.equal(before.Metadata?.HireFlux?.accountBinding, 'explicit');
   assert.equal(before.Metadata?.HireFlux?.awsRegion, input.target.region);
   const [, domain] = resource(before, 'AWS::Cognito::UserPoolDomain');
   assert.equal(domain.Properties.Domain, `hireflux-production-${input.target.account}-use1-20261020`);
   assert.equal(input.closedBinding.cognito.domain, `https://${domain.Properties.Domain}.auth.us-east-1.amazoncognito.com`);
-  const [poolId, pool] = resource(before, 'AWS::Cognito::UserPool');
+  const [poolId] = resource(before, 'AWS::Cognito::UserPool');
   const [clientId] = resource(before, 'AWS::Cognito::UserPoolClient');
   const [appId] = resource(before, 'AWS::Amplify::App');
   const [apiId] = resource(before, 'AWS::ApiGatewayV2::Api');
-  const [functionId, fn] = resource(before, 'AWS::Lambda::Function');
+  const [functionId] = resource(before, 'AWS::Lambda::Function');
   const deployed = JSON.parse(input.acceptedDeploymentJson);
   assert.equal(deployed.schemaVersion, 1);
   assert.equal(deployed.account, input.target.account);
   assert.equal(deployed.region, input.target.region);
   assert.equal(deployed.stackName, input.target.stackName);
   assert.match(deployed.stackArn, new RegExp(`^arn:aws:cloudformation:us-east-1:${input.target.account}:stack/hireflux-production/[a-f0-9-]{36}$`));
-  assert.equal(deployed.closedTemplateSha256, input.closedTemplateSha256);
+  assert.equal(deployed.closedTemplateSha256, input.acceptedClosedTemplateSha256);
   for (const [logicalId, physicalId] of [[poolId, input.target.poolId], [clientId, input.target.clientId]] as const) {
     assert.equal(deployed.resources?.[logicalId]?.physicalId, physicalId);
     assert.equal(deployed.resources[logicalId].type, before.Resources[logicalId].Type);
@@ -275,13 +277,76 @@ export function reviewProductionActivation(input: {
   }
   assert.equal(input.closedBinding.siteOrigin, `https://main.${deployed.resources?.[appId]?.physicalId}.amplifyapp.com`);
   assert.equal(input.closedBinding.apiOrigin, `https://${deployed.resources?.[apiId]?.physicalId}.execute-api.us-east-1.amazonaws.com`);
-  assert.deepEqual(pool.Properties.AdminCreateUserConfig, { AllowAdminCreateUserOnly: true });
-  assert.equal(fn.Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED, 'false');
+  return { before, poolId, functionId };
+}
+
+/** Exact whole-template comparison in both directions, including CDK metadata. */
+export function reviewProductionActivation(input: ProductionActivationBaseline & {
+  openTemplateJson: string; reverseTemplateJson: string;
+  openTemplateSha256: string; reverseTemplateSha256: string;
+}) {
+  const { before, poolId, functionId } = reviewProductionActivationBaseline(input);
+  assert.equal(contentSha256(input.openTemplateJson), input.openTemplateSha256);
+  assert.equal(contentSha256(input.reverseTemplateJson), input.reverseTemplateSha256);
+  const after = JSON.parse(input.openTemplateJson) as OfflineTemplate;
+  const reversed = JSON.parse(input.reverseTemplateJson) as OfflineTemplate;
   assert.deepEqual(after.Resources[poolId]?.Properties.AdminCreateUserConfig, { AllowAdminCreateUserOnly: false });
   assert.equal(after.Resources[functionId]?.Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED, 'true');
   const normalized = structuredClone(after);
-  normalized.Resources[poolId].Properties.AdminCreateUserConfig = pool.Properties.AdminCreateUserConfig;
+  normalized.Resources[poolId].Properties.AdminCreateUserConfig.AllowAdminCreateUserOnly = true;
   normalized.Resources[functionId].Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED = 'false';
   assert.ok(isDeepStrictEqual(normalized, before), 'Activation changes unrelated infrastructure.');
-  return { review: 'OFFLINE_TARGET_BOUND_ACTIVATION', modifications: [poolId, functionId], awsAuthorization: false } as const;
+  assert.ok(isDeepStrictEqual(reversed, normalized), 'Reverse CLOSED does not restore the exact ordinary template.');
+  return {
+    review: 'OFFLINE_TARGET_BOUND_ACTIVATION', modifications: [poolId, functionId],
+    changes: [
+      { path: `Resources.${poolId}.Properties.AdminCreateUserConfig.AllowAdminCreateUserOnly`, closed: true, open: false, reverse: true },
+      { path: `Resources.${functionId}.Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED`, closed: 'false', open: 'true', reverse: 'false' },
+    ],
+    releaseTupleSha256: input.expectedTupleSha256, backendZipSha256: input.tuple.backendZipSha256,
+    acceptedDeploymentSha256: input.acceptedDeploymentSha256, historicalClosedTemplateSha256: input.acceptedClosedTemplateSha256,
+    prerequisiteEvidenceSha256: { ...input.prerequisites },
+    closedTemplateSha256: input.tuple.templateSha256, openTemplateSha256: input.openTemplateSha256,
+    reverseTemplateSha256: input.reverseTemplateSha256, awsAuthorization: false,
+  } as const;
+}
+
+function synthRegistrationQualification(account: string, state: RegistrationQualificationState, artifact: BackendArtifact): string {
+  const root = resolve(__dirname, '../../../..');
+  const cdkConfig = JSON.parse(readFileSync(join(root, 'infra/cdk.json'), 'utf8'));
+  const outdir = mkdtempSync(join(tmpdir(), 'hireflux-registration-qualification-'));
+  try {
+    const app = new App({ outdir, autoSynth: false, analyticsReporting: false, context: {
+      ...cdkConfig.context, [PATH_METADATA_ENABLE_CONTEXT]: true, 'aws:cdk:enable-asset-metadata': true,
+    } });
+    const stack = new HireFluxStack(app, 'HireFlux-production', productionRegistrationQualificationConfig(account, state), artifact);
+    const assembly = app.synth();
+    assert.equal(assembly.manifest.missing?.length ?? 0, 0, 'Offline synthesis cannot require context lookups.');
+    return readFileSync(assembly.getStackArtifact(stack.artifactId).templateFullPath, 'utf8');
+  } finally {
+    const within = relative(tmpdir(), outdir);
+    assert.ok(within && !within.startsWith('..') && !isAbsolute(within));
+    rmSync(outdir, { recursive: true, force: true });
+  }
+}
+
+/** Standalone local rendering. No alternate CDK app or AWS operation is exposed. */
+export async function synthesizeProductionRegistrationQualification(input: {
+  publication: Parameters<typeof reviewProductionPublication>[0];
+  activation: ProductionActivationIdentity;
+}) {
+  const { publication, activation } = input;
+  await reviewProductionPublication(publication);
+  const root = resolve(__dirname, '../../../..');
+  const policy = require(join(root, 'frontend/src/publicDeploymentPolicy.mjs'));
+  const baseline = { ...activation, closedBinding: policy.reviewedPublicDeployments.production as ProductionBinding,
+    closedTemplateJson: publication.templateJson, expectedTupleSha256: publication.expectedTupleSha256, tuple: publication.tuple };
+  reviewProductionActivationBaseline(baseline);
+  const artifact = verifyBackendArtifact(root, publication.backendZip);
+  assert.equal(artifact.sha256, publication.tuple.backendZipSha256, 'The qualified Lambda artifact changed.');
+  const openTemplateJson = synthRegistrationQualification(activation.target.account, 'OPEN', artifact);
+  const reverseTemplateJson = synthRegistrationQualification(activation.target.account, 'REVERSE_CLOSED', artifact);
+  const review = reviewProductionActivation({ ...baseline, openTemplateJson, reverseTemplateJson,
+    openTemplateSha256: contentSha256(openTemplateJson), reverseTemplateSha256: contentSha256(reverseTemplateJson) });
+  return { openTemplateJson, reverseTemplateJson, review };
 }

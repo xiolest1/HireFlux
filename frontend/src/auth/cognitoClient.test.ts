@@ -4,6 +4,7 @@ import { server } from "../test/server";
 import { CognitoClient } from "./cognitoClient";
 import { CognitoSessionStore } from "./cognitoSessionStore";
 import { newSessionScope, StaleSessionError } from "./sessionGeneration";
+import { SignupDecision } from "./signupDecision";
 
 const config = {
   issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_TESTONLY",
@@ -55,10 +56,12 @@ async function signedIn() {
 }
 
 describe("Cognito protocol client using the actual OIDC library", () => {
-  it("uses the SDK signup transaction unchanged and verifies its PKCE code exchange", async () => {
-    const client = new CognitoClient({ ...config, self_registration_enabled: true });
+  it("uses the SDK signup transaction unchanged and completes its PKCE callback after registration closes", async () => {
+    const client = new CognitoClient(config);
     const scope = newSessionScope();
-    const url = new URL(await client.begin(scope, "/settings", undefined, "signup"));
+    const decision = new SignupDecision(scope, config, () => true);
+    const url = new URL(await client.begin(scope, "/settings", undefined, "signup", decision));
+    decision.finish();
     expect(url.origin + url.pathname).toBe(config.domain + "/signup");
     expect(url.searchParams.get("client_id")).toBe(config.client_id);
     expect(url.searchParams.get("redirect_uri")).toBe(window.location.origin + "/auth/callback");
@@ -88,15 +91,31 @@ describe("Cognito protocol client using the actual OIDC library", () => {
   it("rejects disabled signup before creating a transaction and never uses signup for sensitive authentication", async () => {
     const client = new CognitoClient(config);
     await expect(client.begin(newSessionScope(), "/dashboard", undefined, "signup")).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
-    const enabled = new CognitoClient({ ...config, self_registration_enabled: true });
-    await expect(enabled.begin(newSessionScope(), "/account", crypto.randomUUID(), "signup")).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
+    const scope = newSessionScope();
+    const decision = new SignupDecision(scope, config, () => true);
+    await expect(client.begin(scope, "/account", crypto.randomUUID(), "signup", decision)).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
     expect(Object.keys(sessionStorage).filter((key) => key.includes("transaction"))).toHaveLength(0);
+  });
+
+  it("rejects a reused, expired or different-provider signup decision", async () => {
+    const client = new CognitoClient(config);
+    const scope = newSessionScope();
+    const decision = new SignupDecision(scope, config, () => true);
+    await client.begin(scope, "/dashboard", undefined, "signup", decision);
+    await expect(client.begin(scope, "/dashboard", undefined, "signup", decision)).rejects.toMatchObject({ code: "ACCOUNT_REGISTRATION_CLOSED" });
+    await expect(client.begin(scope, "/dashboard", undefined, "signup", new SignupDecision(scope, { ...config }, () => true))).rejects.toMatchObject({ code: "OAUTH_SIGNUP_DECISION_EXPIRED" });
+    const expired = new SignupDecision(scope, config, () => true);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 10_001);
+    try {
+      await expect(client.begin(scope, "/dashboard", undefined, "signup", expired)).rejects.toMatchObject({ code: "OAUTH_SIGNUP_DECISION_EXPIRED" });
+    } finally { clock.mockRestore(); }
+    expect(Object.keys(sessionStorage).filter((key) => key.includes("transaction"))).toHaveLength(1);
   });
 
   it("expires delayed signup without token exchange and recovers with a new ordinary sign-in", async () => {
     const scope = newSessionScope();
-    const client = new CognitoClient({ ...config, self_registration_enabled: true });
-    const signup = await client.begin(scope, "/settings", undefined, "signup");
+    const client = new CognitoClient(config);
+    const signup = await client.begin(scope, "/settings", undefined, "signup", new SignupDecision(scope, config, () => true));
     const key = Object.keys(sessionStorage).find((x) => x.includes("transaction"))!;
     const transaction = JSON.parse(sessionStorage.getItem(key)!); transaction.created -= 301;
     sessionStorage.setItem(key, JSON.stringify(transaction));
@@ -114,10 +133,10 @@ describe("Cognito protocol client using the actual OIDC library", () => {
     expect(await client.restore(scope)).not.toBeNull();
   });
 
-  it("handles canceled managed signup without exchanging a code or retaining its transaction", async () => {
+  it("honors Cognito access denial after an OPEN decision without exchange, transaction or retry", async () => {
     const scope = newSessionScope();
-    const client = new CognitoClient({ ...config, self_registration_enabled: true });
-    const signup = new URL(await client.begin(scope, "/dashboard", undefined, "signup"));
+    const client = new CognitoClient(config);
+    const signup = new URL(await client.begin(scope, "/dashboard", undefined, "signup", new SignupDecision(scope, config, () => true)));
     const exchange = vi.fn(() => HttpResponse.json({}, { status: 400 }));
     server.use(http.post(config.domain + "/oauth2/token", exchange));
     await expect(client.callback(scope, `${client.redirectUri}?error=access_denied&state=${signup.searchParams.get("state")}`)).rejects.toMatchObject({ code: "OAUTH_CANCELLED" });

@@ -6,11 +6,12 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { load } from "js-yaml";
-import { verifyHostedBuild, verifyPublicationBuild, verifyHostedBuildFixture } from "./verify-hosted-build.mjs";
+import { publicationReceiptFacts, verifyHostedBuild, verifyPublicationBuild, verifyHostedBuildFixture } from "./verify-hosted-build.mjs";
 import { renderHostedHeaders, reviewedPublicDeployments } from "../src/publicDeploymentPolicy.mjs";
 
 const publicConfig = { apiBaseUrl: "https://phase3e-example.execute-api.us-east-1.amazonaws.com",
   siteUrl: "https://main.phase3e-example.amplifyapp.com", workspaceMode: "demo" };
+const runtimeRegistration = ["/api/v1/auth/config", "self_registration_enabled", "OAUTH_SIGNUP_DECISION_EXPIRED"];
 
 const fictionalProduction = {
   environment: "production", siteOrigin: "https://fictional-production.example.com", apiOrigin: "https://fictional-api.example.com",
@@ -64,7 +65,15 @@ test("each reviewed artifact requires redirects, CLOSED registration and no othe
       await writeFile(asset, JSON.stringify(publicFields));
       await assert.rejects(verifyPublicationBuild(directory, config), /redirect missing/);
       await writeFile(asset, JSON.stringify([...publicFields, binding.logoutUrl]));
-      assert.equal((await verifyPublicationBuild(directory, config)).publishable, true);
+      await assert.rejects(verifyPublicationBuild(directory, config), /Runtime signup capability evidence missing/);
+      await writeFile(asset, JSON.stringify([...publicFields, binding.logoutUrl, ...runtimeRegistration]));
+      const receipt = await verifyPublicationBuild(directory, config);
+      assert.equal(receipt.publishable, true);
+      assert.equal(receipt.compiled_registration_default, "CLOSED");
+      assert.equal(receipt.runtime_registration_capability, "bundle_markers_present");
+      assert.equal(receipt.live_backend_registration, "UNVERIFIED");
+      assert.equal(receipt.live_cognito_admission, "UNVERIFIED");
+      assert.equal(receipt.owner_authorized, false);
       const open = { ...reviewedPublicDeployments, [environment]: { ...binding, selfRegistrationEnabled: true } };
       await assert.rejects(verifyHostedBuildFixture(directory, config, open), /registration closed/);
       await writeFile(asset, JSON.stringify([...publicFields, binding.logoutUrl, reviewedPublicDeployments[other].apiOrigin]));
@@ -79,7 +88,7 @@ test("isolated fictional production artifact checks provider and rejects staging
     const bindings = { staging: reviewedPublicDeployments.staging, production: fictionalProduction };
     await writeFile(path.join(directory, "index.html"), `<title>Fictional production fixture</title>${options.siteUrl}`);
     const body = JSON.stringify([options.apiBaseUrl, options.siteUrl, ...Object.values(fictionalProduction.cognito),
-      fictionalProduction.callbackUrl, fictionalProduction.logoutUrl]);
+      fictionalProduction.callbackUrl, fictionalProduction.logoutUrl, ...runtimeRegistration]);
     await writeFile(path.join(directory, "assets/app.js"), body);
     assert.equal((await verifyHostedBuildFixture(directory, options, bindings)).publishable, false);
     await writeFile(path.join(directory, "assets/app.js"), body + reviewedPublicDeployments.staging.apiOrigin);
@@ -146,7 +155,7 @@ async function productionWorkspace(run, { gitContext = "checkout", binding = pro
     await writeFile(path.join(dist, "index.html"), production.siteOrigin);
     const javascript = path.join(dist, "assets/app.js");
     await writeFile(javascript, JSON.stringify([production.apiOrigin, ...Object.values(production.cognito),
-      production.callbackUrl, production.logoutUrl]));
+      production.callbackUrl, production.logoutUrl, ...runtimeRegistration]));
     const verify = () => spawnSync(process.execPath, ["scripts/verify-hosted-build.mjs", "--publication", "--environment", "production"], {
       cwd: frontend, encoding: "utf8", env: { ...process.env, VITE_PUBLIC_SITE_URL: production.siteOrigin,
         VITE_API_BASE_URL: production.apiOrigin, VITE_WORKSPACE_MODE: "demo" },
@@ -184,6 +193,12 @@ test("production verifies the checkout and accepts an absent root or the exact w
       assert.equal(evidence.in_index, false);
       assert.equal(evidence.file_type, "regular");
       assert.equal(evidence.actual_sha256 === evidence.expected_canonical_sha256, content === canonicalPolicy);
+      const receipt = JSON.parse(result.stdout);
+      const facts = publicationReceiptFacts(receipt);
+      assert.equal(facts.workspace_headers.repository_root, undefined);
+      assert.equal(facts.workspace_headers.commit, git("rev-parse", "HEAD"));
+      assert.equal(facts.workspace_headers.actual_sha256, evidence.actual_sha256);
+      assert.deepEqual(publicationReceiptFacts({ ...receipt, workspace_headers: { ...evidence, repository_root: "another-checkout" } }), facts);
     }
   });
 });

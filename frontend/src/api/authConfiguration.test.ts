@@ -51,7 +51,7 @@ describe("public authentication metadata", () => {
   it("accepts actual enabled local/test capability subsets without inventing Cognito", () => {
     const enabled = validateAuthConfiguration(config(), LOCAL_SITE, LOCAL_API);
     expect(enabled.capabilities).toEqual(["demo", "cognito"]);
-    expect(enabled.cognito).toEqual({ ...cognito, self_registration_enabled: false });
+    expect(enabled.cognito).toEqual(cognito);
     expect(validateAuthConfiguration(config({ account_management_enabled: true }), LOCAL_SITE, LOCAL_API).account_management_enabled).toBe(true);
     for (const capabilities of [[], ["demo"]]) {
       const withoutProvider: Record<string, unknown> = config();
@@ -90,7 +90,6 @@ describe("public authentication metadata", () => {
       for (const provider of [
         { issuer: cognito.issuer }, { client_id: cognito.client_id },
         { domain: "https://other.auth.us-east-1.amazoncognito.com" },
-        { self_registration_enabled: "true" },
       ]) invalid({ ...stage, cognito: { ...stage.cognito, ...provider } }, STAGING_SITE, STAGING_API);
       invalid(stage, STAGING_SITE, "https://other.execute-api.us-east-1.amazonaws.com");
       invalid(stage, "https://main.other.amplifyapp.com", STAGING_API);
@@ -129,7 +128,13 @@ describe("public authentication metadata", () => {
     const provider = { ...cognito, issuer: production.cognito.issuer, client_id: production.cognito.clientId, domain: production.cognito.domain };
     const metadata = config({ environment: "production", account_data_policy: "production", capabilities: [...production.capabilities], cognito: provider });
     vi.stubEnv("VITE_PUBLIC_SITE_URL", production.siteOrigin);
-    expect(validateAuthConfiguration(metadata, production.siteOrigin, production.apiOrigin, bindings)).toMatchObject({ environment: "production", capabilities: production.capabilities });
+    expect(production.selfRegistrationEnabled).toBe(false);
+    for (const advertised of [undefined, false, true, "true", null, { enabled: true }]) {
+      const runtime = { ...metadata, cognito: { ...provider, self_registration_enabled: advertised } };
+      const trusted = validateAuthConfiguration(runtime, production.siteOrigin, production.apiOrigin, bindings);
+      expect(trusted).toMatchObject({ environment: "production", capabilities: production.capabilities });
+      expect(trusted.cognito?.self_registration_enabled).toBe(typeof advertised === "boolean" ? advertised : undefined);
+    }
     for (const overrides of [
       { environment: "staging", account_data_policy: "disposable_staging" },
       { capabilities: ["demo"], cognito: undefined },
@@ -137,7 +142,7 @@ describe("public authentication metadata", () => {
       { cognito: { ...provider, issuer: stagingPublicDeployment.cognito.issuer } },
       { cognito: { ...provider, client_id: stagingPublicDeployment.cognito.clientId } },
       { cognito: { ...provider, domain: STAGING_COGNITO_ORIGIN } },
-      { cognito: { ...provider, self_registration_enabled: true } },
+      { cognito: { ...provider, scopes: ["openid", "email"], self_registration_enabled: true } },
     ]) expect(() => validateAuthConfiguration({ ...metadata, ...overrides }, production.siteOrigin, production.apiOrigin, bindings)).toThrow(ApiError);
     // A test-only target never binds the shipped production configuration.
     expect(() => validateAuthConfiguration(metadata, production.siteOrigin, production.apiOrigin)).toThrow(ApiError);
@@ -259,7 +264,7 @@ describe("public auth configuration retrieval", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toBe(LOCAL_API + "/api/v1/auth/config");
-    expect(options).toMatchObject({ credentials: "omit", redirect: "error" });
+    expect(options).toMatchObject({ cache: "no-store", credentials: "omit", redirect: "error" });
     expect(new Headers(options?.headers).get("authorization")).toBeNull();
     expect(options?.body).toBeUndefined();
   });
