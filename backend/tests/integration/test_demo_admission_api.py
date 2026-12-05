@@ -11,12 +11,14 @@ from conftest import test_settings as build_settings
 from fastapi.testclient import TestClient
 
 from hireflux_backend.app_factory import create_app
+from hireflux_backend.application.demo_admission import ADMISSION_MARGIN_SECONDS, MAX_LEASE_SECONDS
 from hireflux_backend.application.errors import PersistenceError
 from hireflux_backend.domain.models import IdentityKind
 from hireflux_backend.domain.workspace import DurableWorkspace, DurableWorkspaceState
 from hireflux_backend.infrastructure.dynamodb.demo_workspace_repository import (
     POLICY_KEY,
     counter_key,
+    lease_counter_key,
 )
 from hireflux_backend.infrastructure.dynamodb.mapping import (
     application_partition,
@@ -34,20 +36,43 @@ OWNER = "00000000-0000-4000-8000-000000000099"
 KEY = "synthetic-admission-idempotency-key"
 
 
-def policy(db: Any, *, enabled: bool = True, daily: int = 10, minute: int = 2) -> None:
+LEASE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+
+def policy(
+    db: Any,
+    *,
+    enabled: bool = True,
+    schema: int = 2,
+    now: datetime | None = None,
+    changes: dict[str, Any] | None = None,
+    omit: str | None = None,
+) -> None:
+    lease = (
+        {
+            "lease_id": LEASE_ID,
+            "admission_ends_at": int((now or datetime.now(UTC)).timestamp()) + 3_600,
+            "reservation_limit": 1,
+        }
+        if schema == 2 and enabled
+        else {}
+    )
+    record = {
+        **POLICY_KEY,
+        "entity_type": "DEMO_ISSUANCE_POLICY",
+        "schema_version": schema,
+        "version": 1 if enabled else 2,
+        "enabled": enabled,
+        "daily_limit": 10,
+        "minute_limit": 2,
+        **lease,
+        **(changes or {}),
+    }
+    if omit is not None:
+        del record[omit]
     db.put_item(
         TableName=TABLE,
-        Item=serialize_item(
-            {
-                **POLICY_KEY,
-                "entity_type": "DEMO_ISSUANCE_POLICY",
-                "schema_version": 1,
-                "version": 1 if enabled else 2,
-                "enabled": enabled,
-                "daily_limit": daily,
-                "minute_limit": minute,
-            }
-        ),
+        Item=serialize_item(record),
     )
 
 
@@ -101,6 +126,102 @@ def test_deployed_missing_policy_is_paused_and_requires_idempotency(
     assert "Retry-After" not in paused.headers
     assert "details" not in paused.json()["error"]
     app.state.demo_session_service._seed_workspace.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "environment,schema,enabled,status",
+    [
+        ("local", 1, True, 201),
+        ("test", 1, True, 201),
+        ("staging", 1, True, 429),
+        ("production", 1, True, 429),
+        ("staging", 1, False, 429),
+        ("production", 1, False, 429),
+        ("staging", 2, False, 429),
+        ("production", 2, False, 429),
+        ("staging", 2, True, 201),
+        ("production", 2, True, 201),
+    ],
+)
+def test_environment_admission_policy_compatibility(
+    dynamodb_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    environment: str,
+    schema: int,
+    enabled: bool,
+    status: int,
+) -> None:
+    app = make_app(dynamodb_client, monkeypatch, environment)
+    policy(dynamodb_client, schema=schema, enabled=enabled)
+    with TestClient(app) as client:
+        response = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY})
+    assert response.status_code == status
+    assert app.state.demo_session_service._seed_workspace.call_count == int(status == 201)
+    if status == 429:
+        assert response.json()["error"]["code"] == "DEMO_ISSUANCE_PAUSED"
+        assert "Retry-After" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "changes,omit",
+    [
+        ({}, "admission_ends_at"),
+        ({}, "lease_id"),
+        ({}, "reservation_limit"),
+        ({"admission_ends_at": True}, None),
+        ({"admission_ends_at": "1761234567"}, None),
+        ({"admission_ends_at": 253_402_300_800}, None),
+        ({"admission_ends_at": 0}, None),
+        ({"schema_version": True}, None),
+        ({"schema_version": 3}, None),
+        ({"enabled": False}, None),
+        ({"expires_at": 1}, None),
+        ({"reservation_limit": 0}, None),
+        ({"reservation_limit": 1_001}, None),
+        ({"lease_id": "bbbbbbbb-bbbb-1bbb-8bbb-bbbbbbbbbbbb"}, None),
+    ],
+)
+def test_malformed_lease_fails_closed(
+    dynamodb_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, Any],
+    omit: str | None,
+) -> None:
+    app = make_app(dynamodb_client, monkeypatch, "production")
+    policy(dynamodb_client, changes=changes, omit=omit)
+    with TestClient(app) as client:
+        response = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY})
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "DEMO_ADMISSION_UNAVAILABLE"
+    app.state.demo_session_service._seed_workspace.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "seconds,status",
+    [
+        (-1, 429),
+        (0, 429),
+        (ADMISSION_MARGIN_SECONDS - 1, 429),
+        (ADMISSION_MARGIN_SECONDS, 429),
+        (ADMISSION_MARGIN_SECONDS + 1, 201),
+        (MAX_LEASE_SECONDS, 201),
+        (MAX_LEASE_SECONDS + 1, 503),
+    ],
+)
+def test_lease_deadline_equality_margin_and_maximum_horizon(
+    dynamodb_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    seconds: int,
+    status: int,
+) -> None:
+    app = make_app(dynamodb_client, monkeypatch, "production")
+    now = datetime(2026, 11, 3, 0, 0, 5, 500_000, tzinfo=UTC)
+    monkeypatch.setattr(app.state.demo_session_service, "_clock", lambda: now)
+    policy(dynamodb_client, changes={"admission_ends_at": int(now.timestamp()) + seconds})
+    with TestClient(app) as client:
+        response = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY})
+    assert response.status_code == status
+    assert app.state.demo_session_service._seed_workspace.call_count == int(status == 201)
 
 
 @pytest.mark.parametrize("environment", ["local", "test"])
@@ -250,10 +371,11 @@ def test_unknown_transaction_response_never_starts_seed_or_replacement(
 def test_failed_seed_consumes_budget_and_same_key_never_reseeds(
     dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = make_app(dynamodb_client, monkeypatch)
+    app = make_app(dynamodb_client, monkeypatch, "production")
     service = app.state.demo_session_service
     at = datetime.now(UTC)
     monkeypatch.setattr(service, "_clock", lambda: at)
+    policy(dynamodb_client, now=at)
     seed = Mock(side_effect=RuntimeError("synthetic seed failure"))
     monkeypatch.setattr(service, "_seed_workspace", seed)
     with TestClient(app) as client:
@@ -266,6 +388,49 @@ def test_failed_seed_consumes_budget_and_same_key_never_reseeds(
     assert seed.call_count == 1
     assert counter(dynamodb_client, "DAY", at)["used"] == 1
     assert counter(dynamodb_client, "MINUTE", at)["used"] == 1
+    assert (
+        deserialize_item(
+            dynamodb_client.get_item(
+                TableName=TABLE,
+                Key=serialize_item(lease_counter_key(LEASE_ID)),
+                ConsistentRead=True,
+            )["Item"]
+        )["used"]
+        == 1
+    )
+
+
+def test_admitted_provisioning_and_ready_replay_survive_lease_expiry(
+    dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = make_app(dynamodb_client, monkeypatch, "production")
+    service = app.state.demo_session_service
+    now = datetime.now(UTC).replace(microsecond=0)
+    after = now + timedelta(seconds=30)
+    current = [now]
+    monkeypatch.setattr(service, "_clock", lambda: current[0])
+    policy(dynamodb_client, changes={"admission_ends_at": int(after.timestamp())})
+
+    def finish_after_deadline(*_: Any) -> None:
+        current[0] = after
+
+    monkeypatch.setattr(service, "_seed_workspace", Mock(side_effect=finish_after_deadline))
+    with TestClient(app) as client:
+        first = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY})
+        assert first.status_code == 201
+        assert datetime.fromisoformat(first.json()["expires_at"]) == now + timedelta(hours=24)
+        replay = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY})
+        assert replay.json() == first.json()
+        blocked = client.post(API + "/demo-sessions", headers={"Idempotency-Key": KEY + "-new"})
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "DEMO_ISSUANCE_PAUSED"
+        assert (
+            client.get(
+                API + "/me", headers={"Authorization": "Bearer " + first.json()["access_token"]}
+            ).status_code
+            == 200
+        )
+    service._seed_workspace.assert_called_once()
 
 
 def test_expired_key_cannot_extend_deadline_or_start_a_second_reservation(

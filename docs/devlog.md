@@ -97,6 +97,37 @@ Full A–M handoff and frozen evidence:
 `.tools/assignment2-final-security-20261117/HireFlux-Assignment-2-Final-Security-Acceptance-Handoff-2026-11-17.md`.
 These final documentation updates are local and unpublished.
 
+## 2026-12-03 — LAUNCH-04 Execution 02: CLOSED baseline readiness
+
+The accepted LAUNCH-03 frontend coupled signup availability to the deployed
+trust binding. The candidate keeps that binding stable while requiring a
+fresh, operation-bound signup decision before changing a workspace or leaving
+HireFlux. Returning sessions and valid callbacks keep their existing trust
+requirements. Hosted Demo now requires a finite, versioned admission lease
+with an aggregate transaction limit across UTC buckets. A reservation in
+flight can still need reconciliation, and an existing session retains its
+signed 24-hour lifetime.
+
+The versioned API now sends `Cache-Control: no-store` for sensitive successes
+and errors, including the Lambda transport bound. Offline CDK qualification
+compares provider admission and Lambda advertisement with the same backend
+and frontend artifacts. The ordinary production build defaults CLOSED.
+The [closure runbook](production-admission-readiness.md) records how an owner
+can close Cognito, the Lambda advertisement and Demo policy independently.
+
+Local qualification passed 854 backend tests on each of Python 3.13 and 3.14.
+The reproducible Lambda ZIP passed the pinned network-disabled Linux probe,
+including sensitive response caching. Both hosted builds passed their exact
+binding and publication guards. Paired synths retained the known header-only
+drift separately from the Lambda asset change. Both activation directions
+qualified with the same ZIP and only the two registration properties changed.
+
+This is local candidate work. Protected publication and its remote CI,
+CloudFormation header reconciliation, fresh production reads and owner
+closure rehearsal remain pending. Recovery, operational notifications,
+billing, privacy and support, and live Personal Account and Demo acceptance
+have their own later gates.
+
 ## 2026-11-18 — Assignment 3 Execution 3: withdrawn Picomatch advisory still reported by npm
 
 Current local main and cached `origin/main` are `c8694954f3d36308bc871739ea23769e095084c4`,

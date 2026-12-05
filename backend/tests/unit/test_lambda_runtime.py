@@ -153,21 +153,37 @@ def test_handler_constructs_once_and_reuses_app_for_health(
                 assert response["statusCode"] == 200
                 assert json.loads(response["body"]) == {"status": "ok"}
                 assert response["headers"]["x-request-id"] == "lambda-test"
+                assert "cache-control" not in response["headers"]
             assert secrets.calls == [CURSOR_ARN, DEMO_ARN]
             factory.assert_called_once()
-            sdk.assert_called_once()
+            assert [attempt.kwargs for attempt in sdk.call_args_list] == [
+                {},
+                {"reservation_only": True},
+            ]
             assert runtime.handler.app is runtime.app
             assert runtime.handler.lifespan == "off"
 
             async def fail_safely() -> None:
                 raise RuntimeError("synthetic-private-exception-must-not-be-logged")
 
-            runtime.app.add_api_route("/_unit_failure", fail_safely)
-            event["requestContext"]["http"]["path"] = "/_unit_failure"
-            event["rawPath"] = "/_unit_failure"
+            event["requestContext"]["http"]["path"] = "/api/v1/me"
+            event["rawPath"] = "/api/v1/me"
+            event["headers"]["origin"] = "https://demo.example.invalid"
+            response = runtime.handler(event, SimpleNamespace(aws_request_id="fixture"))
+            assert response["statusCode"] == 401
+            assert response["headers"]["cache-control"] == "no-store"
+            assert (
+                response["headers"]["access-control-allow-origin"] == "https://demo.example.invalid"
+            )
+
+            runtime.app.add_api_route("/api/v1/_unit_failure", fail_safely)
+            event["requestContext"]["http"]["path"] = "/api/v1/_unit_failure"
+            event["rawPath"] = "/api/v1/_unit_failure"
             response = runtime.handler(event, SimpleNamespace(aws_request_id="fixture"))
             assert response["statusCode"] == 500
             assert json.loads(response["body"])["error"]["code"] == "INTERNAL_ERROR"
+            assert response["headers"]["cache-control"] == "no-store"
+            assert response["headers"]["x-request-id"] == "lambda-test"
             assert "synthetic-private-exception" not in caplog.text
             assert all(record.exc_info is None for record in caplog.records)
     finally:
@@ -407,8 +423,13 @@ def test_deployed_preflight_and_response_headers_match_gateway_contract() -> Non
         preflight = client.options("/api/v1/demo-sessions", headers=headers)
         assert preflight.status_code == 200
         assert "access-control-allow-credentials" not in preflight.headers
+        assert preflight.headers["access-control-allow-origin"] == "https://demo.example.invalid"
+        assert preflight.headers["vary"] == "Origin"
+        assert "cache-control" not in preflight.headers
         headers["Origin"] = "https://untrusted.invalid"
-        assert client.options("/api/v1/demo-sessions", headers=headers).status_code == 400
+        denied = client.options("/api/v1/demo-sessions", headers=headers)
+        assert denied.status_code == 400
+        assert "cache-control" not in denied.headers
         response = client.get("/health", headers={"Origin": "https://demo.example.invalid"})
         assert (
             response.headers["access-control-expose-headers"] == "X-Request-ID, Content-Disposition"
@@ -445,7 +466,11 @@ def test_public_export_budget_fits_actual_mangum_proxy_envelope(
             {
                 "type": "http.response.start",
                 "status": 200,
-                "headers": [[b"content-type", b"application/json"]],
+                "headers": [
+                    [b"content-type", b"application/json"],
+                    [b"cache-control", b"no-store"],
+                    [b"content-disposition", b'attachment; filename="workspace.json"'],
+                ],
             }
         )
         await send({"type": "http.response.body", "body": body})
@@ -471,6 +496,8 @@ def test_public_export_budget_fits_actual_mangum_proxy_envelope(
     )
     assert decoded == body
     assert response["statusCode"] == 200
+    assert response["headers"]["cache-control"] == "no-store"
+    assert response["headers"]["content-disposition"] == 'attachment; filename="workspace.json"'
     # Python 3.14 Lambda returns Unicode directly; account for proxy JSON escaping too.
     wire = json.dumps(response, ensure_ascii=False).encode("utf-8")
     assert len(wire) < 6 * 1024 * 1024
@@ -486,9 +513,16 @@ def test_transport_rejects_response_that_cannot_fit_even_with_base64() -> None:
             "statusCode": 200,
             "body": "private-data" * 700_000,
             "isBase64Encoded": False,
-            "headers": {"x-request-id": "safe-id"},
+            "headers": {
+                "x-request-id": "safe-id",
+                "access-control-allow-origin": "https://demo.example.invalid",
+                "vary": "Origin",
+            },
         }
     )
     assert response["statusCode"] == 413
+    assert response["headers"]["cache-control"] == "no-store"
+    assert response["headers"]["access-control-allow-origin"] == "https://demo.example.invalid"
+    assert response["headers"]["vary"] == "Origin"
     assert json.loads(response["body"])["error"]["request_id"] == "safe-id"
     assert "private-data" not in response["body"]

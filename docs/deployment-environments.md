@@ -72,6 +72,10 @@ The account is unbound by default; optional `stagingAccount` context must be a
 
 ## Production
 
+See [production admission qualification and closure](production-admission-readiness.md)
+for the LAUNCH-04 local candidate and the separately authorized operator
+procedure. The phase description below records the earlier deployment plan.
+
 This is a planned environment. Production deployment is Phase 7, after hardening
 and release qualification; the local durable bootstrap milestone does not claim
 personal-account production readiness.

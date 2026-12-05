@@ -7,6 +7,7 @@ from typing import Any
 
 from mangum import Mangum
 
+from hireflux_backend.api.response_policy import NO_STORE
 from hireflux_backend.app_factory import create_app
 from hireflux_backend.lambda_settings import get_lambda_cors_policy, get_lambda_settings
 
@@ -45,10 +46,21 @@ def bound_proxy_response(response: dict[str, Any]) -> dict[str, Any]:
         }
         if size() <= MAX_PROXY_RESPONSE_BYTES:
             return response
-    request_id = response.get("headers", {}).get("x-request-id", "")
+    original_headers = response.get("headers", {})
+    request_id = original_headers.get("x-request-id", "")
+    cors_headers = {
+        name: value
+        for name, value in original_headers.items()
+        if name.startswith("access-control-") or name == "vary"
+    }
     return {
         "statusCode": 413,
-        "headers": {"content-type": "application/json", "x-request-id": request_id},
+        "headers": {
+            **cors_headers,
+            "cache-control": NO_STORE,
+            "content-type": "application/json",
+            "x-request-id": request_id,
+        },
         "body": json.dumps(
             {
                 "error": {

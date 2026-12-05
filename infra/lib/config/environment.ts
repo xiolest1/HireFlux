@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
 export type EnvironmentName = 'staging' | 'production';
+export type RegistrationQualificationState = 'OPEN' | 'REVERSE_CLOSED';
+
+const offlineRegistrationConfigs = new WeakSet<HireFluxEnvironmentConfig>();
 
 export interface DynamoDBLifecycleConfig {
   readonly pointInTimeRecovery: boolean;
@@ -159,7 +162,8 @@ export function loadEnvironmentConfig(
 
 export function validateEnvironmentConfig(config: HireFluxEnvironmentConfig): void {
   const environmentName = resolveEnvironment(config.environmentName);
-  if (typeof config.selfRegistrationEnabled !== 'boolean' || (environmentName === 'production' && config.selfRegistrationEnabled)) {
+  if (typeof config.selfRegistrationEnabled !== 'boolean' ||
+    (environmentName === 'production' && config.selfRegistrationEnabled && !offlineRegistrationConfigs.has(config))) {
     throw new Error('Registration must be explicit and production registration remains closed.');
   }
   if (!/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(config.awsRegion)) {
@@ -206,6 +210,16 @@ export function validateEnvironmentConfig(config: HireFluxEnvironmentConfig): vo
   ) {
     throw new Error('Common tags must match the project and selected environment.');
   }
+}
+
+/** @internal Used by the offline registration reviewer after its release and target checks. */
+export function productionRegistrationQualificationConfig(account: string, state: RegistrationQualificationState): HireFluxEnvironmentConfig {
+  if (state !== 'OPEN' && state !== 'REVERSE_CLOSED') throw new Error('Select an explicit offline registration qualification state.');
+  if (!/^\d{12}$/.test(account)) throw new Error('Offline qualification requires an exact production account.');
+  const closed = loadEnvironmentConfig('production', account);
+  const candidate = Object.freeze({ ...closed, selfRegistrationEnabled: state === 'OPEN' });
+  offlineRegistrationConfigs.add(candidate);
+  return candidate;
 }
 
 function resolveCapabilities(environment: EnvironmentName, value: unknown): readonly ('demo' | 'cognito')[] {

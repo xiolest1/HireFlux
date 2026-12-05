@@ -299,12 +299,14 @@ def qualify_shared_production(
         public = handler(event("/api/v1/auth/config"), context)
         metadata = json.loads(public["body"])
         assert public["statusCode"] == 200 and metadata["environment"] == "production"
+        assert public["headers"]["cache-control"] == "no-store"
         assert metadata["cognito"]["self_registration_enabled"] is False
         assert metadata["capabilities"] == capabilities.split(",")
         assert not database.calls, "Public config accessed operational policy."
         invitation = event("/api/v1/demo-sessions", "POST")
         invitation["headers"]["idempotency-key"] = "packaged-probe-idempotency-key"
         paused = handler(invitation, context)
+        assert paused["headers"]["cache-control"] == "no-store"
         if capabilities == "cognito":
             assert paused["statusCode"] == 503 and not database.calls
         else:
@@ -338,6 +340,7 @@ def qualify_shared_production(
         personal_request["headers"]["authorization"] = "Bearer " + access
         personal = handler(personal_request, context)
         assert personal["statusCode"] == 200 and json.loads(personal["body"])["user_id"] == subject
+        assert personal["headers"]["cache-control"] == "no-store"
         assert database.policy_reads == before
         if capabilities == "demo,cognito":
             token = app.state.demo_session_codec.issue(
@@ -347,6 +350,7 @@ def qualify_shared_production(
             demo_request["headers"]["authorization"] = "Bearer " + token
             existing_demo = handler(demo_request, context)
             assert existing_demo["statusCode"] == 200
+            assert existing_demo["headers"]["cache-control"] == "no-store"
             assert json.loads(existing_demo["body"])["user_id"] == demo_subject
             assert database.policy_reads == before
             old_token = app.state.demo_session_codec.issue(
@@ -547,6 +551,7 @@ def main() -> None:
         assert response["isBase64Encoded"] is False
         assert response["headers"]["x-request-id"] == "artifact-request-1"
         assert response["headers"]["access-control-allow-origin"] == "https://demo.example.invalid"
+        assert "cache-control" not in response["headers"]
     assert id(runtime.app) == identity
     assert len(secret_calls) == 2, "Warm invocation refetched signing secrets."
     assert "access-control-allow-credentials" not in cold["headers"]
@@ -555,9 +560,13 @@ def main() -> None:
     assert json.loads(missing["body"])["error"]["request_id"] == "artifact-request-1"
     unauthorized = runtime.handler(event("/api/v1/me"), context)
     assert unauthorized["statusCode"] == 401
-    options = event(method="OPTIONS")
+    assert unauthorized["headers"]["cache-control"] == "no-store"
+    options = event("/api/v1/me", method="OPTIONS")
     options["headers"]["access-control-request-method"] = "GET"
-    assert runtime.handler(options, context)["statusCode"] == 200
+    preflight = runtime.handler(options, context)
+    assert preflight["statusCode"] == 200
+    assert preflight["headers"]["access-control-allow-origin"] == "https://demo.example.invalid"
+    assert "cache-control" not in preflight["headers"]
     logs = io.StringIO()
     log_handler = logging.StreamHandler(logs)
     logging.getLogger().addHandler(log_handler)
@@ -565,10 +574,12 @@ def main() -> None:
     async def safe_failure() -> None:
         raise RuntimeError("synthetic-private-exception-must-not-be-logged")
 
-    runtime.app.add_api_route("/_artifact_failure", safe_failure)
-    failure = runtime.handler(event("/_artifact_failure"), context)
+    runtime.app.add_api_route("/api/v1/_artifact_failure", safe_failure)
+    failure = runtime.handler(event("/api/v1/_artifact_failure"), context)
     logging.getLogger().removeHandler(log_handler)
     assert failure["statusCode"] == 500
+    assert failure["headers"]["cache-control"] == "no-store"
+    assert failure["headers"]["x-request-id"] == "artifact-request-1"
     assert json.loads(failure["body"])["error"]["code"] == "INTERNAL_ERROR"
     assert "synthetic-private-exception" not in logs.getvalue()
     assert "Traceback" not in logs.getvalue()
@@ -679,6 +690,7 @@ def main() -> None:
                 "invalid_config_rejected": True,
                 "unsupported_event_rejected": True,
                 "safe_500_and_logging": True,
+                "sensitive_api_cache_control": True,
                 "network_attempts": len(NETWORK_ATTEMPTS),
                 "cold_start_secret_reads": len(secret_calls),
                 "warm_secret_reuse": True,

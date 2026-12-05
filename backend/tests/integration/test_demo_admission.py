@@ -5,6 +5,7 @@ This does not simulate AWS conflict timing or SDK wire-level retry behavior.
 """
 
 import hashlib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -13,11 +14,13 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError, ReadTimeoutError
+from conftest import test_settings as build_settings
 
 from hireflux_backend.application.demo_admission import (
+    ADMISSION_MARGIN_SECONDS,
     COUNTER_RETENTION_SECONDS,
+    MAX_LEASE_SECONDS,
     DemoAdmission,
-    DemoIssuancePolicy,
 )
 from hireflux_backend.application.errors import (
     ConflictError,
@@ -29,10 +32,12 @@ from hireflux_backend.application.errors import (
     PersistenceError,
 )
 from hireflux_backend.application.ports import DemoWorkspaceReservation
+from hireflux_backend.infrastructure.dynamodb.client import build_dynamodb_client
 from hireflux_backend.infrastructure.dynamodb.demo_workspace_repository import (
     POLICY_KEY,
     DynamoDemoWorkspaceRepository,
     counter_key,
+    lease_counter_key,
 )
 from hireflux_backend.infrastructure.dynamodb.mapping import deserialize_item, serialize_item
 
@@ -40,6 +45,7 @@ TABLE = "HireFluxTest"
 NOW = datetime(2026, 11, 3, 12, 0, 10, tzinfo=UTC)
 KEY_A = "fictional-admission-idempotency-key-A"
 KEY_B = "fictional-admission-idempotency-key-B"
+LEASE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
 def owner(number: int) -> str:
@@ -47,14 +53,24 @@ def owner(number: int) -> str:
 
 
 def policy_record(**changes: object) -> dict[str, object]:
+    lease = (
+        {
+            "lease_id": LEASE_ID,
+            "admission_ends_at": int(NOW.timestamp()) + 2 * 86_400,
+            "reservation_limit": 50,
+        }
+        if changes.get("enabled", True) and changes.get("schema_version", 2) == 2
+        else {}
+    )
     return {
         **POLICY_KEY,
         "entity_type": "DEMO_ISSUANCE_POLICY",
-        "schema_version": 1,
+        "schema_version": 2,
         "enabled": True,
         "version": 1,
         "daily_limit": 10,
         "minute_limit": 2,
+        **lease,
         **changes,
     }
 
@@ -73,9 +89,9 @@ def configured(
 ) -> tuple[DynamoDemoWorkspaceRepository, DemoAdmission]:
     put(client, policy_record(**changes))
     repository = DynamoDemoWorkspaceRepository(client, TABLE)
-    record = repository.read_issuance_policy()
-    assert record is not None
-    return repository, DemoAdmission.at(DemoIssuancePolicy.from_record(record), NOW)
+    policy = repository.read_issuance_policy()
+    assert policy is not None
+    return repository, DemoAdmission.at(policy, NOW)
 
 
 def reserve(
@@ -83,6 +99,8 @@ def reserve(
     admission: DemoAdmission,
     number: int = 1,
     key: str = KEY_A,
+    *,
+    clock: Callable[[], datetime] | None = None,
 ) -> DemoWorkspaceReservation:
     timestamp = datetime.fromtimestamp(admission.now, UTC)
     return repository.reserve(
@@ -91,6 +109,7 @@ def reserve(
         expires_at=admission.now + 86_400,
         idempotency_key=key,
         admission=admission,
+        clock=clock or (lambda: timestamp),
     )
 
 
@@ -105,6 +124,7 @@ def no_reservation(client: Any, admission: DemoAdmission, number: int = 1) -> No
     assert get(client, {"PK": f"USER#{owner(number)}", "SK": "WORKSPACE"}) is None
     assert counter(client, admission) is None
     assert counter(client, admission, "MINUTE") is None
+    assert get(client, lease_counter_key(LEASE_ID)) is None
 
 
 def test_admission_transaction_has_distinct_small_actions_and_atomic_counters(
@@ -125,6 +145,13 @@ def test_admission_transaction_has_distinct_small_actions_and_atomic_counters(
         assert len(keys) == len(set(keys)) < 100
         assert len(str(actions).encode("utf-8")) < 64_000
         assert len(arguments["ClientRequestToken"]) <= 36
+        policy_check = actions[0]["ConditionCheck"]
+        values = deserialize_item(policy_check["ExpressionAttributeValues"])
+        assert values[":schema"] == 2
+        assert values[":threshold"] == admission.now + ADMISSION_MARGIN_SECONDS
+        assert values[":horizon"] == admission.now + MAX_LEASE_SECONDS
+        assert "attribute_not_exists(expires_at)" in policy_check["ConditionExpression"]
+        assert "admission_ends_at > :threshold" in policy_check["ConditionExpression"]
         return original(**arguments)
 
     monkeypatch.setattr(dynamodb_client, "transact_write_items", inspect)
@@ -139,9 +166,20 @@ def test_admission_transaction_has_distinct_small_actions_and_atomic_counters(
     assert counter(dynamodb_client, admission, "MINUTE")["expires_at"] == (
         admission.minute_start + 60 + COUNTER_RETENTION_SECONDS
     )
+    lease = admission.policy.lease
+    assert lease is not None
+    assert get(dynamodb_client, lease_counter_key(LEASE_ID)) == {
+        **lease_counter_key(LEASE_ID),
+        "entity_type": "DEMO_ADMISSION_LEASE_COUNTER",
+        "admission_ends_at": lease.admission_ends_at,
+        "reservation_limit": lease.reservation_limit,
+        "used": 1,
+    }
 
 
-@pytest.mark.parametrize("mode", ["pause", "new-version", "changed-limit", "disappear"])
+@pytest.mark.parametrize(
+    "mode", ["pause", "new-version", "changed-limit", "deadline", "lease-limit", "ttl", "disappear"]
+)
 def test_policy_change_before_commit_cancels_every_admission_write(
     dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -152,13 +190,14 @@ def test_policy_change_before_commit_cancels_every_admission_write(
         if mode == "disappear":
             dynamodb_client.delete_item(TableName=TABLE, Key=serialize_item(POLICY_KEY))
         else:
-            changes = (
-                {"enabled": False, "version": 2}
-                if mode == "pause"
-                else {"version": 2}
-                if mode == "new-version"
-                else {"daily_limit": 9}
-            )
+            changes = {
+                "pause": {"enabled": False, "version": 2},
+                "new-version": {"version": 2},
+                "changed-limit": {"daily_limit": 9},
+                "deadline": {"admission_ends_at": int(NOW.timestamp()) + 60},
+                "lease-limit": {"reservation_limit": 1},
+                "ttl": {"expires_at": int(NOW.timestamp()) + 60},
+            }[mode]
             put(dynamodb_client, policy_record(**changes))
         return original(**arguments)
 
@@ -260,6 +299,150 @@ def test_minute_boundary_allows_adjacent_bursts_but_retains_daily_total(
     assert counter(dynamodb_client, second, "MINUTE")["used"] == 2
 
 
+def test_single_reservation_lease_remains_spent_after_utc_rollover_and_policy_updates(
+    dynamodb_client: Any,
+) -> None:
+    repository, initial = configured(dynamodb_client, reservation_limit=1)
+    before = datetime(2026, 11, 3, 23, 59, 59, tzinfo=UTC)
+    first = DemoAdmission.at(initial.policy, before)
+    created = reserve(repository, first)
+    repository.mark_ready(created.workspace)
+    original_lease = get(dynamodb_client, lease_counter_key(LEASE_ID))
+    after = before + timedelta(seconds=1)
+    put(dynamodb_client, policy_record(enabled=False, version=2))
+
+    # Replacing the control record must never reset the previously consumed allocation.
+    _, reopened = configured(dynamodb_client, reservation_limit=1, version=3, daily_limit=20)
+    second = DemoAdmission.at(reopened.policy, after)
+    with pytest.raises(DemoIssuancePausedError):
+        reserve(repository, second, 2, KEY_B)
+    replay = reserve(repository, second)
+    assert replay.workspace == repository.find_reservation(KEY_A, now=after).workspace
+    assert not replay.is_new
+
+    # Changing a previously used lease's deadline or allowance cannot make new capacity.
+    for change in (
+        {"admission_ends_at": int(after.timestamp()) + 3_600, "reservation_limit": 1},
+        {"reservation_limit": 2},
+    ):
+        _, changed = configured(dynamodb_client, version=4, **change)
+        with pytest.raises(DemoAdmissionUnavailableError):
+            reserve(repository, DemoAdmission.at(changed.policy, after), 2, KEY_B)
+    assert get(dynamodb_client, lease_counter_key(LEASE_ID)) == original_lease
+    assert counter(dynamodb_client, second) is None
+    assert counter(dynamodb_client, second, "MINUTE") is None
+
+
+def test_concurrent_distinct_keys_cannot_exceed_lease_across_both_utc_boundaries(
+    dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, initial = configured(dynamodb_client, reservation_limit=1)
+    before = datetime(2026, 11, 3, 23, 59, 59, tzinfo=UTC)
+    admissions = [
+        DemoAdmission.at(initial.policy, before),
+        DemoAdmission.at(initial.policy, before + timedelta(seconds=1)),
+    ]
+    original = dynamodb_client.transact_write_items
+    both_prepared = Barrier(2)
+    transaction_lock = Lock()
+
+    def atomic_transaction(**arguments: Any) -> Any:
+        both_prepared.wait(timeout=5)
+        with transaction_lock:
+            return original(**arguments)
+
+    monkeypatch.setattr(dynamodb_client, "transact_write_items", atomic_transaction)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        keys = zip(admissions, (KEY_A, KEY_B), strict=True)
+        attempts = [
+            pool.submit(reserve, repository, admission, number, key)
+            for number, (admission, key) in enumerate(keys, 1)
+        ]
+    errors = [attempt.exception() for attempt in attempts if attempt.exception() is not None]
+    assert len(errors) == 1 and isinstance(errors[0], DemoIssuancePausedError)
+    assert [attempt.result().is_new for attempt in attempts if attempt.exception() is None] == [
+        True
+    ]
+    assert get(dynamodb_client, lease_counter_key(LEASE_ID))["used"] == 1
+    assert sum(bool(counter(dynamodb_client, admission)) for admission in admissions) == 1
+
+
+def test_utc_bucket_rollover_during_strong_counter_reads_refreshes_before_dispatch(
+    dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, initial = configured(dynamodb_client)
+    before = datetime(2026, 11, 3, 23, 59, 59, tzinfo=UTC)
+    after = before + timedelta(seconds=1)
+    current = [before]
+    admission = DemoAdmission.at(initial.policy, before)
+    original = dynamodb_client.get_item
+
+    def read_and_advance(**arguments: Any) -> Any:
+        assert arguments["ConsistentRead"] is True
+        result = original(**arguments)
+        if arguments["Key"] == serialize_item(counter_key("MINUTE", admission.minute_start)):
+            current[0] = after
+        return result
+
+    monkeypatch.setattr(dynamodb_client, "get_item", read_and_advance)
+    assert reserve(repository, admission, clock=lambda: current[0]).is_new
+    dispatch = DemoAdmission.at(initial.policy, after)
+    assert counter(dynamodb_client, admission) is None
+    assert counter(dynamodb_client, admission, "MINUTE") is None
+    assert counter(dynamodb_client, dispatch)["used"] == 1
+    assert counter(dynamodb_client, dispatch, "MINUTE")["used"] == 1
+
+
+@pytest.mark.parametrize("jump", [timedelta(seconds=5), timedelta(microseconds=-1)])
+def test_deadline_and_backward_clock_are_checked_after_delayed_datastore_reads(
+    dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch, jump: timedelta
+) -> None:
+    deadline = int(NOW.timestamp()) + 5 + ADMISSION_MARGIN_SECONDS
+    repository, admission = configured(dynamodb_client, admission_ends_at=deadline)
+    current = [NOW]
+    original = dynamodb_client.get_item
+
+    def read_and_advance(**arguments: Any) -> Any:
+        if arguments["Key"] == serialize_item(counter_key("MINUTE", admission.minute_start)):
+            current[0] = NOW + jump
+        return original(**arguments)
+
+    monkeypatch.setattr(dynamodb_client, "get_item", read_and_advance)
+
+    def unexpected_dispatch(**_: Any) -> Any:
+        pytest.fail("An unsafe clock sample must prevent transaction dispatch.")
+
+    monkeypatch.setattr(dynamodb_client, "transact_write_items", unexpected_dispatch)
+    error = DemoIssuancePausedError if jump > timedelta() else DemoAdmissionUnavailableError
+    with pytest.raises(error):
+        reserve(repository, admission, clock=lambda: current[0])
+    no_reservation(dynamodb_client, admission)
+
+
+def test_lease_client_makes_only_one_sdk_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = build_settings(
+        dynamodb_endpoint_url="http://127.0.0.1:8000",
+        aws_access_key_id="LOCALTESTACCESSKEY",
+        aws_secret_access_key="LOCALTESTSECRETKEY",
+    )
+    reservation_client = build_dynamodb_client(settings, reservation_only=True)
+    attempts = 0
+
+    def timeout(_: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        raise ReadTimeoutError(endpoint_url="http://127.0.0.1:8000")
+
+    monkeypatch.setattr(reservation_client._endpoint, "_send", timeout)
+    assert reservation_client.meta.config.connect_timeout == 2
+    assert reservation_client.meta.config.read_timeout == 2
+    with pytest.raises(ReadTimeoutError):
+        reservation_client.transact_write_items(
+            TransactItems=[{"Delete": {"TableName": TABLE, "Key": serialize_item(POLICY_KEY)}}]
+        )
+    assert attempts == 1
+
+
 @pytest.mark.parametrize("same_key", [False, True], ids=["distinct-last-slot", "same-key"])
 def test_concurrent_transactions_do_not_oversubscribe_or_duplicate_reservation(
     dynamodb_client: Any, monkeypatch: pytest.MonkeyPatch, same_key: bool
@@ -332,6 +515,7 @@ def test_timeout_reconciliation_never_grants_a_new_seeder(
             repository.find_reservation(KEY_A, now=NOW)
         assert counter(dynamodb_client, admission)["used"] == 1
         assert counter(dynamodb_client, admission, "MINUTE")["used"] == 1
+        assert get(dynamodb_client, lease_counter_key(LEASE_ID))["used"] == 1
     else:
         no_reservation(dynamodb_client, admission)
         assert repository.find_reservation(KEY_A, now=NOW) is None

@@ -6,6 +6,7 @@ import { CognitoClient } from "./cognitoClient";
 import { acquireSessionOwnership, type SessionOwnership } from "./cognitoCoordination";
 import type { AdapterWorkspace, SessionAdapter } from "./sessionAdapters";
 import { StaleSessionError, type CredentialSource, type SessionScope } from "./sessionGeneration";
+import { registrationUnavailable, type SignupDecision } from "./signupDecision";
 
 export class CognitoSessionAdapter implements SessionAdapter, CredentialSource {
   readonly id = "cognito";
@@ -18,7 +19,7 @@ export class CognitoSessionAdapter implements SessionAdapter, CredentialSource {
   readonly client: CognitoClient;
 
   constructor(
-    config: PublicCognitoConfiguration,
+    private readonly config: PublicCognitoConfiguration,
     private readonly failed: (error: ApiError) => void,
     private readonly refreshingChanged: (refreshing: boolean) => void = () => {},
     client?: CognitoClient,
@@ -85,9 +86,13 @@ export class CognitoSessionAdapter implements SessionAdapter, CredentialSource {
     return this.user ? this.activate(scope) : null;
   }
 
-  async begin(scope: SessionScope, returnPath: string, sensitiveIntentId?: string, entry: "signin" | "signup" = "signin"): Promise<string> {
+  async begin(scope: SessionScope, returnPath: string, sensitiveIntentId?: string, entry: "signin" | "signup" = "signin", decision?: SignupDecision): Promise<string> {
+    if (entry === "signup") {
+      if (!decision || sensitiveIntentId) throw registrationUnavailable();
+      decision.assertUnused(scope, this.config);
+    }
     this.clear();
-    return this.client.begin(scope, returnPath, sensitiveIntentId, entry);
+    return this.client.begin(scope, returnPath, sensitiveIntentId, entry, decision);
   }
 
   subject(): string | undefined { return this.user?.profile.sub; }

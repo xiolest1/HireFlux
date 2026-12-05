@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { App } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
-import { loadEnvironmentConfig } from '../lib/config/environment';
+import { composeEnvironment } from '../lib/app';
+import { loadEnvironmentConfig, productionRegistrationQualificationConfig } from '../lib/config/environment';
 import { HireFluxStack } from '../lib/hireflux-stack';
 import { contentSha256, reviewSharedProductionCreate, reviewReleaseTupleConsistency,
   reviewProductionPublication, reviewProductionActivation, assertCompleteSourceInventory, type ProductionBinding } from '../lib/release/shared-production-contract';
@@ -30,27 +31,27 @@ function tupleEvidence() {
   return { binding, repositoryRootHeaders: null, tuple, expectedTupleSha256: contentSha256(JSON.stringify(tuple)) };
 }
 function activation() {
-  const proposed = structuredClone(original);
-  proposed.Resources[one('AWS::Cognito::UserPool')].Properties.AdminCreateUserConfig.AllowAdminCreateUserOnly = false;
-  proposed.Resources[one('AWS::Lambda::Function')].Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED = 'true';
-  const proposedTemplateJson = JSON.stringify(proposed);
-  const closedTemplateSha256 = contentSha256(templateJson);
+  const render = (state: 'OPEN' | 'REVERSE_CLOSED') => JSON.stringify(Template.fromStack(new HireFluxStack(
+    new App({ analyticsReporting: false }), 'ReleaseFixture', productionRegistrationQualificationConfig('222222222222', state), fixtureArtifact,
+  )).toJSON());
+  const openTemplateJson = render('OPEN');
+  const reverseTemplateJson = render('REVERSE_CLOSED');
+  const acceptedClosedTemplateSha256 = 'b'.repeat(64);
   const acceptedDeploymentJson = JSON.stringify({ schemaVersion: 1, account: '222222222222', region: 'us-east-1', stackName: 'hireflux-production',
     stackArn: 'arn:aws:cloudformation:us-east-1:222222222222:stack/hireflux-production/00000000-0000-4000-8000-000000000001',
-    closedTemplateSha256, resources: {
+    closedTemplateSha256: acceptedClosedTemplateSha256, resources: {
       [one('AWS::Cognito::UserPool')]: { type: 'AWS::Cognito::UserPool', physicalId: 'us-east-1_FICTIONAL' },
       [one('AWS::Cognito::UserPoolClient')]: { type: 'AWS::Cognito::UserPoolClient', physicalId: 'FICTIONALPUBLICCLIENT' },
       [one('AWS::Amplify::App')]: { type: 'AWS::Amplify::App', physicalId: 'dfixtureprod1' },
       [one('AWS::ApiGatewayV2::Api')]: { type: 'AWS::ApiGatewayV2::Api', physicalId: 'fixtureapi' },
     } });
-  const proposedBinding = { ...binding, selfRegistrationEnabled: true };
-  return { intent: 'OPEN_PRODUCTION_SELF_REGISTRATION' as const,
+  const tuple = { ...tupleEvidence().tuple, templateSha256: contentSha256(templateJson), backendZipSha256: fixtureArtifact.sha256 };
+  return { intent: 'QUALIFY_PRODUCTION_REGISTRATION_OFFLINE' as const,
     target: { account: '222222222222', region: 'us-east-1' as const, stackName: 'hireflux-production' as const, poolId: 'us-east-1_FICTIONAL', clientId: 'FICTIONALPUBLICCLIENT' },
-    closedTemplateJson: templateJson, proposedTemplateJson, closedTemplateSha256,
-    proposedTemplateSha256: contentSha256(proposedTemplateJson), backendZipSha256: fixtureArtifact.sha256,
-    acceptedDeploymentJson, acceptedDeploymentSha256: contentSha256(acceptedDeploymentJson),
-    closedBinding: binding, proposedBinding, closedBindingSha256: contentSha256(JSON.stringify(binding)),
-    proposedBindingSha256: contentSha256(JSON.stringify(proposedBinding)), proposedFrontendContentsSha256: hash,
+    closedTemplateJson: templateJson, openTemplateJson, reverseTemplateJson,
+    openTemplateSha256: contentSha256(openTemplateJson), reverseTemplateSha256: contentSha256(reverseTemplateJson),
+    acceptedDeploymentJson, acceptedDeploymentSha256: contentSha256(acceptedDeploymentJson), acceptedClosedTemplateSha256,
+    closedBinding: { ...binding }, tuple, expectedTupleSha256: contentSha256(JSON.stringify(tuple)),
     prerequisites: { recoverySha256: hash, realAccountsSha256: hash, operationsSha256: hash, privacySha256: hash } };
 }
 
@@ -92,27 +93,46 @@ test('publication source inventory includes all tracked and untracked nonignored
   assert.throws(() => assertCompleteSourceInventory([...current, current[0]!], current), /Duplicate/);
   assert.throws(() => assertCompleteSourceInventory(current, [...current, current[0]!]), /Duplicate/);
 });
-test('future activation binds exact deployed target, baseline, provider and public advertisement together', () => {
-  const result = reviewProductionActivation(activation());
-  assert.equal(result.modifications.length, 2); assert.equal(result.awsAuthorization, false);
+test('ordinary CDK cannot render production OPEN through a generic context request', () => {
+  const app = new App({ context: { environment: 'production', productionAccount: '222222222222', selfRegistrationEnabled: 'true' } });
+  assert.throws(() => composeEnvironment(app, fixtureArtifact), /production registration remains closed/);
+  const forged = { ...loadEnvironmentConfig('production', '222222222222'), selfRegistrationEnabled: true };
+  assert.throws(() => new HireFluxStack(new App(), 'ForgedProduction', forged, fixtureArtifact), /production registration remains closed/);
 });
-for (const fault of ['account', 'pool', 'receipt', 'missing-prerequisite', 'unrelated-change', 'half-open', 'binding-change'] as const) {
-  test(`activation rejects ${fault} without weakening historical reviewers`, () => {
+test('controlled CDK OPEN and reverse CLOSED use the same closed frontend release and exact Lambda ZIP', () => {
+  const input = activation();
+  const result = reviewProductionActivation(input);
+  assert.deepEqual(result.changes.map(({ closed, open, reverse }) => [closed, open, reverse]), [[true, false, true], ['false', 'true', 'false']]);
+  assert.equal(result.backendZipSha256, fixtureArtifact.sha256);
+  assert.equal(result.closedTemplateSha256, result.reverseTemplateSha256);
+  assert.equal(result.historicalClosedTemplateSha256, input.acceptedClosedTemplateSha256);
+  assert.notEqual(result.historicalClosedTemplateSha256, result.closedTemplateSha256);
+  assert.equal(result.awsAuthorization, false);
+});
+for (const fault of ['intent', 'account', 'pool', 'receipt', 'missing-prerequisite', 'table-protection', 'half-open', 'binding-change',
+  'compiled-open', 'same-release-artifact', 'wrong-reversal', 'metadata'] as const) {
+  test(`offline activation rejects ${fault}`, () => {
     const input = activation();
+    if (fault === 'intent') Object.assign(input, { intent: 'OPEN_PRODUCTION_SELF_REGISTRATION' });
     if (fault === 'account') input.target.account = '333333333333';
     if (fault === 'pool') input.target.poolId = 'us-east-1_OTHER';
     if (fault === 'receipt') input.acceptedDeploymentJson += ' ';
     if (fault === 'missing-prerequisite') delete (input.prerequisites as Partial<typeof input.prerequisites>).operationsSha256;
     if (fault === 'binding-change') {
-      input.proposedBinding.apiOrigin = 'https://wrong.example.invalid';
-      input.proposedBindingSha256 = contentSha256(JSON.stringify(input.proposedBinding));
+      input.closedBinding.apiOrigin = 'https://wrong.example.invalid';
     }
-    if (fault === 'unrelated-change' || fault === 'half-open') {
-      const candidate = JSON.parse(input.proposedTemplateJson);
-      if (fault === 'unrelated-change') candidate.Resources[one('AWS::DynamoDB::Table')].Properties.DeletionProtectionEnabled = false;
-      else candidate.Resources[one('AWS::Lambda::Function')].Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED = 'false';
-      input.proposedTemplateJson = JSON.stringify(candidate); input.proposedTemplateSha256 = contentSha256(input.proposedTemplateJson);
+    if (fault === 'compiled-open') input.closedBinding.selfRegistrationEnabled = true;
+    if (fault === 'wrong-reversal') {
+      input.reverseTemplateJson = input.openTemplateJson;
+      input.reverseTemplateSha256 = input.openTemplateSha256;
     }
+    const candidate = JSON.parse(input.openTemplateJson);
+    if (fault === 'table-protection') candidate.Resources[one('AWS::DynamoDB::Table')].Properties.DeletionProtectionEnabled = false;
+    if (fault === 'half-open') candidate.Resources[one('AWS::Lambda::Function')].Properties.Environment.Variables.COGNITO_SELF_REGISTRATION_ENABLED = 'false';
+    if (fault === 'same-release-artifact') candidate.Resources[one('AWS::Lambda::Function')].Properties.Code.S3Key = 'other.zip';
+    if (fault === 'metadata') candidate.Metadata.HireFlux.accountBinding = 'unbound';
+    input.openTemplateJson = JSON.stringify(candidate);
+    input.openTemplateSha256 = contentSha256(input.openTemplateJson);
     assert.throws(() => reviewProductionActivation(input));
   });
 }

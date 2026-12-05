@@ -1,8 +1,9 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from hireflux_backend.application.demo_admission import DemoAdmission
+from hireflux_backend.application.demo_admission import DemoAdmission, DemoIssuancePolicy
 from hireflux_backend.domain.enums import (
     ApplicationSort,
     ApplicationSource,
@@ -148,7 +149,7 @@ class DemoWorkspaceRepository(Protocol):
         self, idempotency_key: str, *, now: datetime
     ) -> DemoWorkspaceReservation | None: ...
 
-    def read_issuance_policy(self) -> dict[str, object] | None: ...
+    def read_issuance_policy(self) -> DemoIssuancePolicy | None: ...
 
     def reserve(
         self,
@@ -158,6 +159,7 @@ class DemoWorkspaceRepository(Protocol):
         expires_at: int,
         idempotency_key: str | None,
         admission: DemoAdmission,
+        clock: Callable[[], datetime],
     ) -> DemoWorkspaceReservation: ...
 
     def mark_ready(self, workspace: DemoWorkspace) -> None: ...

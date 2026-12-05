@@ -50,12 +50,66 @@ def test_health_profile_and_request_ids(client: TestClient) -> None:
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
     assert response.headers["X-Request-ID"] == "browser-request-1"
+    assert "Cache-Control" not in response.headers
 
     profile = client.get("/api/v1/me")
     assert profile.status_code == 200
     assert profile.json()["user_id"] == "00000000-0000-4000-8000-000000000001"
     assert profile.json()["role"] == "STANDARD_USER"
     assert client.get("/api/v1/me").json()["created_at"] == profile.json()["created_at"]
+
+
+def test_workspace_responses_and_errors_are_not_storable(client: TestClient) -> None:
+    request_headers = {"Origin": "http://localhost:5173", "X-Request-ID": "cache-policy"}
+    application = client.post("/api/v1/applications", json=draft_payload(), headers=request_headers)
+    assert application.status_code == 201
+    path = f"/api/v1/applications/{application.json()['application_id']}"
+    note = client.post(
+        f"{path}/notes", json={"content": "Fictional test note"}, headers=request_headers
+    )
+    assert note.status_code == 201
+    bootstrap = client.post("/api/v1/me/bootstrap", headers=request_headers)
+    assert bootstrap.status_code == 200
+    invalid = client.post(
+        "/api/v1/applications", json={"unexpected": "field"}, headers=request_headers
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["request_id"] == "cache-policy"
+
+    responses = [application, note, bootstrap, invalid]
+    for read_path in ("/api/v1/me", "/api/v1/settings", path, f"{path}/notes"):
+        response = client.get(read_path, headers=request_headers)
+        assert response.status_code == 200
+        responses.append(response)
+    missing = client.get(
+        "/api/v1/applications/ffffffff-ffff-4fff-8fff-ffffffffffff", headers=request_headers
+    )
+    assert missing.status_code == 404
+    responses.append(missing)
+    for response in responses:
+        assert response.headers.get_list("cache-control") == ["no-store"]
+        assert response.headers["X-Request-ID"] == "cache-policy"
+        assert response.headers["Access-Control-Allow-Origin"] == "http://localhost:5173"
+        assert response.headers["Content-Type"] == "application/json"
+
+
+def test_demo_credential_and_authentication_error_are_not_storable(dynamodb_client: Any) -> None:
+    app = create_app(
+        build_test_settings(
+            auth_mode="demo",
+            demo_session_signing_key="demo-test-signing-key-that-is-at-least-32-bytes",
+        ),
+        dynamodb_client=dynamodb_client,
+    )
+    with TestClient(app) as client:
+        denied = client.get("/api/v1/applications")
+        assert denied.status_code == 401
+        assert denied.json()["error"]["code"] == "DEMO_SESSION_REQUIRED"
+        issued = client.post("/api/v1/demo-sessions")
+        assert issued.status_code == 201
+        assert issued.json()["access_token"]
+        for response in (denied, issued):
+            assert response.headers.get_list("cache-control") == ["no-store"]
 
 
 def test_workspace_export_is_owner_scoped_and_contains_resources(client: TestClient) -> None:

@@ -11,6 +11,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from hireflux_backend.api.error_handlers import register_exception_handlers
 from hireflux_backend.api.export_schemas import export_record_size
+from hireflux_backend.api.response_policy import prevent_api_response_storage
 from hireflux_backend.api.routes import (
     applications,
     auth,
@@ -123,7 +124,10 @@ def create_app(
     )
     demo_session_codec = DemoSessionCodec(configured.demo_session_signing_key.get_secret_value())
     demo_workspace_repository = DynamoDemoWorkspaceRepository(
-        client, configured.dynamodb_table_name
+        client,
+        configured.dynamodb_table_name,
+        reservation_client=dynamodb_client
+        or build_dynamodb_client(configured, reservation_only=True),
     )
     app.state.user_service = user_service
     app.state.application_service = application_service
@@ -210,6 +214,7 @@ def create_app(
         request.state.request_id = request_id
         response: Response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
+        prevent_api_response_storage(request, response)
         return response
 
     register_exception_handlers(app)

@@ -16,6 +16,7 @@ import { clearStoredCognitoState } from "./cognitoSessionStore";
 import { consumeSensitiveIntent, invalidIntent, readSensitiveIntent, storeSensitiveIntent, type SensitiveIntent, type SensitiveOperation } from "./sensitiveIntent";
 import { deleteAccount, exportAccount, getAccountDeletionStatus, type AccountDeletionStatus } from "../api/accountLifecycle";
 import { downloadInSession } from "./sessionGeneration";
+import { expiredSignupDecision, registrationUnavailable, SignupDecision } from "./signupDecision";
 
 interface SessionBase { scope: SessionScope; queryClient: QueryClient }
 export interface ReadySession extends SessionBase {
@@ -43,7 +44,7 @@ export type WorkspaceSessionState =
   | ReadySession | AccountManagementSession;
 
 export interface ControllerOptions {
-  loadConfiguration?: () => Promise<AuthConfiguration>;
+  loadConfiguration?: (signal?: AbortSignal) => Promise<AuthConfiguration>;
   accountFactory?: (config: NonNullable<AuthConfiguration["cognito"]>, failed: (error: ApiError) => void, refreshing: (value: boolean) => void) => CognitoSessionAdapter;
   navigateExternal?: (url: string) => void;
 }
@@ -51,9 +52,27 @@ const SELECTED = "hireflux.selected-workspace.v1";
 const LOGOUT_NOTICE = "hireflux.logout-unconfirmed.v1";
 export const ACCOUNT_DELETION_NOTICE = "hireflux.account-deletion-outcome.v1";
 
+type SignupAvailability = "open" | "closed" | "unavailable";
+
+function signupAvailability(enabled?: boolean): SignupAvailability {
+  return enabled === true ? "open" : enabled === false ? "closed" : "unavailable";
+}
+
+function sameSignupTrust(original: AuthConfiguration, refreshed: AuthConfiguration): boolean {
+  const provider = original.cognito;
+  const candidate = refreshed.cognito;
+  return Boolean(provider && candidate && original.environment === refreshed.environment &&
+    original.account_data_policy === refreshed.account_data_policy &&
+    original.capabilities.length === refreshed.capabilities.length &&
+    original.capabilities.every((capability) => refreshed.capabilities.includes(capability)) &&
+    provider.issuer === candidate.issuer && provider.client_id === candidate.client_id && provider.domain === candidate.domain &&
+    provider.scopes.length === candidate.scopes.length && provider.scopes.every((scope, index) => scope === candidate.scopes[index]));
+}
+
 export class WorkspaceSessionController {
   private state: WorkspaceSessionState;
   private readonly listeners = new Set<() => void>();
+  private readonly signupListeners = new Set<() => void>();
   private readonly dirty = new Set<symbol>();
   private adapter?: SessionAdapter;
   private initialized = false;
@@ -64,6 +83,9 @@ export class WorkspaceSessionController {
   private configError?: unknown;
   private configPromise?: Promise<void>;
   private configurationLoading = false;
+  private signupStatus: SignupAvailability = "unavailable";
+  private signupRevision = 0;
+  private signupRefresh?: { scope: SessionScope; abort: AbortController; promise: Promise<boolean> };
   private callbackPending?: Promise<{ ready: ReadySession | AccountManagementSession; returnPath: string }>;
   private callbackAttempted = false;
   private accountLoginPending?: Promise<boolean>;
@@ -89,11 +111,16 @@ export class WorkspaceSessionController {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+  subscribeSignupAvailability = (listener: () => void): (() => void) => {
+    this.signupListeners.add(listener);
+    return () => this.signupListeners.delete(listener);
+  };
   get adapterId(): string | undefined { return this.adapter?.id; }
   get lifetime() { return this.adapter?.lifetime; }
   get authenticationConfiguration() { return this.authConfig; }
   get authenticationConfigurationError() { return this.configError; }
   get accountEntryAvailable() { return Boolean(!this.configError && this.authConfig?.cognito && this.account); }
+  getSignupAvailability = (): SignupAvailability => this.accountEntryAvailable ? this.signupStatus : "unavailable";
   get demoEntryAvailable() { return !this.managed || this.adapter?.id === "local" || Boolean(!this.configError && this.authConfig?.capabilities.includes("demo")); }
   get providerLogoutUnconfirmed() { try { return window.sessionStorage.getItem(LOGOUT_NOTICE) === "true"; } catch { return false; } }
   private select(value: "demo" | "cognito" | "none"): void {
@@ -121,9 +148,17 @@ export class WorkspaceSessionController {
     this.listeners.forEach((listener) => listener());
   }
 
+  private setSignupStatus(status: SignupAvailability): void {
+    if (this.signupStatus === status) return;
+    this.signupStatus = status;
+    this.signupListeners.forEach((listener) => listener());
+  }
+
   private next(authorization: string | null = null, preserveManualTimeZone = false, cleanup = true, credentials?: CredentialSource): SessionBase {
     // Invalidate continuations before cancelling requests or publishing replacement state.
     const scope = newSessionScope(authorization, (reason) => this.invalidate(reason), credentials);
+    this.signupRefresh?.abort.abort();
+    this.signupRefresh = undefined;
     void this.state.queryClient.cancelQueries();
     this.state.queryClient.clear();
     this.dirty.clear();
@@ -250,6 +285,8 @@ export class WorkspaceSessionController {
     if (this.listeners.size) return;
     this.disposed = true;
     if (this.state.scope.isCurrent()) newSessionScope();
+    this.signupRefresh?.abort.abort();
+    this.signupRefresh = undefined;
     void this.state.queryClient.cancelQueries();
     this.state.queryClient.clear();
     this.account?.releaseOwnership();
@@ -279,6 +316,7 @@ export class WorkspaceSessionController {
           this.account?.clear(); this.account = undefined;
         }
       }
+      this.setSignupStatus(signupAvailability(config.cognito?.self_registration_enabled));
       this.publish({ ...this.state });
     }).catch((error: unknown) => { if (!this.disposed && revision === this.configRevision) { this.authConfig = undefined; this.configError = error; this.publish({ ...this.state }); } })
       .finally(() => { if (revision === this.configRevision) this.configurationLoading = false; });
@@ -287,6 +325,31 @@ export class WorkspaceSessionController {
 
   private configurationFailure(): ApiError {
     return this.configError instanceof ApiError ? this.configError : new ApiError("AUTH_CONFIGURATION_UNAVAILABLE", "Workspace configuration must be verified before continuing. Retry configuration when the service is available.");
+  }
+
+  refreshSignupAvailability = async (): Promise<void> => {
+    if (this.state.status !== "authenticating" && !this.accountLoginScope?.isCurrent()) await this.refreshSignup();
+  };
+
+  private refreshSignup(fresh = false): Promise<boolean> {
+    const { scope } = this.state;
+    const config = this.authConfig;
+    if (this.disposed || !scope.isCurrent() || !this.accountEntryAvailable || !config) return Promise.resolve(false);
+    if (!fresh && this.signupRefresh?.scope === scope) return this.signupRefresh.promise;
+    this.signupRefresh?.abort.abort();
+    const abort = new AbortController();
+    const revision = ++this.signupRevision;
+    const promise = Promise.resolve().then(() => (this.options.loadConfiguration ?? loadAuthConfiguration)(abort.signal))
+      .then((candidate) => sameSignupTrust(config, candidate) ? signupAvailability(candidate.cognito?.self_registration_enabled) : "unavailable" as const)
+      .catch(() => "unavailable" as const).then((status) => {
+        if (this.disposed || !scope.isCurrent() || this.authConfig !== config || revision !== this.signupRevision) return false;
+        this.setSignupStatus(status);
+        return status === "open";
+      }).finally(() => {
+        if (this.signupRefresh?.abort === abort) this.signupRefresh = undefined;
+      });
+    this.signupRefresh = { scope, abort, promise };
+    return promise;
   }
 
   retryAuthenticationConfiguration = async ({ discard = false } = {}): Promise<void> => {
@@ -299,6 +362,7 @@ export class WorkspaceSessionController {
     this.stopLogoutObservation?.(); this.stopLogoutObservation = undefined;
     if (this.adapter?.id === "cognito") this.adapter = createDemoAdapter();
     this.authConfig = undefined; this.configError = undefined;
+    this.setSignupStatus("unavailable");
     this.operationKey = null;
     this.configPromise = undefined;
     this.publish({ ...base, status: "anonymous" });
@@ -330,7 +394,8 @@ export class WorkspaceSessionController {
 
   beginSignIn = (returnPath = "/dashboard", { discard = false } = {}): Promise<boolean> => this.startAccountLogin(returnPath, discard);
 
-  beginSignUp = (returnPath = "/dashboard", { discard = false } = {}): Promise<boolean> => this.startAccountLogin(returnPath, discard, undefined, "signup");
+  beginSignUp = (returnPath = "/dashboard", { discard = false, confirmDiscard }: { discard?: boolean; confirmDiscard?: () => boolean } = {}): Promise<boolean> =>
+    this.startAccountLogin(returnPath, discard, undefined, "signup", confirmDiscard);
 
   beginSensitiveOperation = (operation: SensitiveOperation, confirmation = "", { discard = false } = {}): Promise<boolean> => {
     if (this.configError || !this.authConfig) return Promise.reject(this.configurationFailure());
@@ -345,13 +410,16 @@ export class WorkspaceSessionController {
     return this.startAccountLogin("/account", discard, intent);
   };
 
-  private startAccountLogin = (returnPath: string, discard: boolean, intent?: SensitiveIntent, entry: "signin" | "signup" = "signin"): Promise<boolean> => {
+  private startAccountLogin = (returnPath: string, discard: boolean, intent?: SensitiveIntent, entry: "signin" | "signup" = "signin", confirmDiscard?: () => boolean): Promise<boolean> => {
     const key = JSON.stringify([entry, returnPath, intent?.id]);
-    if (this.accountLoginPending && this.accountLoginScope?.isCurrent() && this.state.status === "authenticating") {
+    if (this.accountLoginPending && this.accountLoginScope?.isCurrent()) {
       return this.accountLoginKey === key ? this.accountLoginPending : Promise.reject(new ApiError("ACCOUNT_ENTRY_BUSY", "Finish or cancel the current account redirect before starting another."));
     }
-    const pending = this.prepareAccountLogin(returnPath, discard, intent, entry).finally(() => {
-      if (this.accountLoginPending === pending) this.accountLoginPending = undefined;
+    const pending = this.prepareAccountLogin(returnPath, discard, intent, entry, confirmDiscard).finally(() => {
+      if (this.accountLoginPending === pending) {
+        this.accountLoginPending = undefined;
+        this.accountLoginScope = undefined;
+      }
     });
     this.accountLoginPending = pending;
     this.accountLoginScope = this.state.scope;
@@ -359,9 +427,31 @@ export class WorkspaceSessionController {
     return pending;
   };
 
-  private prepareAccountLogin = async (returnPath: string, discard: boolean, intent?: SensitiveIntent, entry: "signin" | "signup" = "signin"): Promise<boolean> => {
-    if (this.hasUnsavedChanges && !discard) return false;
+  private prepareAccountLogin = async (returnPath: string, discard: boolean, intent?: SensitiveIntent, entry: "signin" | "signup" = "signin", confirmDiscard?: () => boolean): Promise<boolean> => {
+    if (this.hasUnsavedChanges && !discard && !confirmDiscard) return false;
+    const config = this.authConfig;
+    const provider = config?.cognito;
+    const account = this.account;
+    let createSignupDecision: ((scope: SessionScope) => SignupDecision) | undefined;
+    if (entry === "signup") {
+      if (!provider || !account || intent || this.state.status === "authenticating") throw registrationUnavailable();
+      const sourceScope = this.state.scope;
+      const refresh = this.refreshSignup(true);
+      const revision = this.signupRevision;
+      const open = await refresh;
+      sourceScope.assertCurrent();
+      const isCurrentSignup = () => !this.disposed && this.authConfig === config && this.account === account &&
+        this.signupRevision === revision && this.signupStatus === "open";
+      if (!open || !isCurrentSignup()) throw registrationUnavailable();
+      const expiresAt = performance.now() + SignupDecision.lifetimeMs;
+      if (this.hasUnsavedChanges && !discard && !confirmDiscard?.()) return false;
+      sourceScope.assertCurrent();
+      if (!isCurrentSignup() || performance.now() >= expiresAt) throw expiredSignupDecision();
+      createSignupDecision = (scope) => new SignupDecision(scope, provider, isCurrentSignup, expiresAt);
+    }
     const base = this.next();
+    this.accountLoginScope = base.scope;
+    const decision = createSignupDecision?.(base.scope);
     this.adapter?.clear();
     try { window.sessionStorage.removeItem(ACCOUNT_DELETION_NOTICE); } catch { /* No credential is stored in this notice. */ }
     this.select("cognito"); this.operationKey = null; this.callbackAttempted = false;
@@ -369,11 +459,17 @@ export class WorkspaceSessionController {
     try {
       await this.configure(); base.scope.assertCurrent();
       if (!this.account || this.configError) throw new ApiError("ACCOUNT_UNAVAILABLE", "Account sign-in is unavailable. Retry account configuration first.");
-      if (entry === "signup" && (!this.authConfig?.capabilities.includes("cognito") || this.authConfig.cognito?.self_registration_enabled !== true)) {
-        throw new ApiError("ACCOUNT_REGISTRATION_CLOSED", "Account registration is unavailable. You can still sign in to an existing account.");
-      }
       this.adapter = this.account;
-      const url = await this.account.begin(base.scope, safeWorkspaceReturnPath(returnPath) ?? "/dashboard", intent?.id, entry);
+      const target = safeWorkspaceReturnPath(returnPath) ?? "/dashboard";
+      let url: string;
+      if (decision && provider) {
+        decision.assertCurrent(base.scope, provider);
+        url = await this.account.begin(base.scope, target, undefined, "signup", decision);
+        decision.assertCurrent(base.scope, provider);
+        decision.assertDestination(url, this.account.client.redirectUri);
+      } else {
+        url = await this.account.begin(base.scope, target, intent?.id, "signin");
+      }
       base.scope.assertCurrent();
       if (intent) storeSensitiveIntent({ ...intent, instanceId: this.account.client.store.instanceId }, this.account.client.store, base.scope);
       (this.options.navigateExternal ?? ((value) => window.location.assign(value)))(url);
@@ -384,7 +480,7 @@ export class WorkspaceSessionController {
         this.publish({ ...base, status: "error", operation: "account", error: error instanceof ApiError ? error : new ApiError("ACCOUNT_SIGN_IN_REQUIRED", "Sign-in could not be started. Please try again.") });
       }
       throw error;
-    }
+    } finally { decision?.finish(); }
   };
 
   completeOAuthCallback = (url: string): Promise<{ ready: ReadySession | AccountManagementSession; returnPath: string }> => {
