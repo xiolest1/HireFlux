@@ -45,6 +45,16 @@ export class BackendApi extends Construct {
         Null: { 'dynamodb:LeadingKeys': 'false' },
       },
     }));
+    // The aggregate counter is updated inside the reservation transaction.
+    this.executionRole.addToPolicy(new PolicyStatement({
+      actions: ['dynamodb:UpdateItem'],
+      resources: [table.tableArn],
+      conditions: {
+        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DEMO_ADMISSION#LEASE#*'] },
+        'ForAnyValue:StringEquals': { 'dynamodb:EnclosingOperation': ['TransactWriteItems'] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      },
+    }));
     this.executionRole.addToPolicy(new PolicyStatement({
       actions: ['dynamodb:Query'],
       resources: [table.tableArn, ...['GSI1', 'GSI2', 'GSI3'].map((index) => `${table.tableArn}/index/${index}`)],

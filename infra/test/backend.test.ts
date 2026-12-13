@@ -95,6 +95,11 @@ for (const environment of ['staging', 'production'] as const) {
         'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': writeKeys },
         Null: { 'dynamodb:LeadingKeys': 'false' },
       } },
+      { Effect: 'Allow', Action: 'dynamodb:UpdateItem', Resource: getAtt(ids.table), Condition: {
+        'ForAllValues:StringLike': { 'dynamodb:LeadingKeys': ['DEMO_ADMISSION#LEASE#*'] },
+        'ForAnyValue:StringEquals': { 'dynamodb:EnclosingOperation': ['TransactWriteItems'] },
+        Null: { 'dynamodb:LeadingKeys': 'false' },
+      } },
       { Effect: 'Allow', Action: 'dynamodb:Query', Resource: [getAtt(ids.table),
         ...['GSI1', 'GSI2', 'GSI3'].map((index) => ({ 'Fn::Join': ['', [getAtt(ids.table), `/index/${index}`]] }))] },
       { Effect: 'Allow', Action: 'secretsmanager:GetSecretValue', Resource: [ref(ids.cursor), ref(ids.demo)] },
