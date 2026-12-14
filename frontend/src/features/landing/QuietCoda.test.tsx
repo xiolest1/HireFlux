@@ -30,6 +30,12 @@ describe("QuietCoda", () => {
     expect(heading.compareDocumentPosition(support)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(support.compareDocumentPosition(action)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(action.compareDocumentPosition(reassurance)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText(/Do not enter real, confidential or sensitive/)).toBeVisible();
+    const disclosure = screen.getByText("Demo privacy and data retention");
+    expect(disclosure.closest("details")).not.toHaveAttribute("open");
+    disclosure.click();
+    expect(disclosure.closest("details")).toHaveAttribute("open");
+    expect(screen.getByRole("link", { name: "public HireFlux issue tracker" })).toBeVisible();
   });
 
   it("keeps one stable native action node through pending presentation", () => {

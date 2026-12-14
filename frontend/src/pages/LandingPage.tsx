@@ -8,6 +8,7 @@ import { ErrorPanel } from "../components/ui/Feedback";
 import { ThemeToggle } from "../components/ui/ThemeToggle";
 import { ProductBenefitsSection } from "../features/landing/benefits/ProductBenefitsSection";
 import { ConnectedStory } from "../features/landing/ConnectedStory";
+import { DemoDisclosure } from "../features/landing/DemoDisclosure";
 import { HeroApplicationStory, LandingReveal } from "../features/landing/LandingProductStory";
 import { LandingViewportReveal } from "../features/landing/LandingViewportReveal";
 import { QuietCoda } from "../features/landing/QuietCoda";
@@ -134,7 +135,9 @@ export function LandingPage() {
                 <Button className="group min-w-48 gap-2 shadow-lg shadow-cyan-950/10" aria-busy={isCreating || undefined} disabled={isCreating || configurationBlocked || (!localMode && state.status !== "ready" && !controller.demoEntryAvailable)} onClick={() => void enterDemo("hero")}>{actionLabel}<ArrowRight aria-hidden="true" className="size-4 transition-transform group-hover:translate-x-1 group-focus-visible:translate-x-1" /></Button>
                 {registrationAvailable && !persistent ? <Button variant="secondary" disabled={isCreating} onClick={() => void enterAccount(true)}>Create Account</Button> : null}
               </div>
-              <p className="mt-3 text-sm leading-6 text-slate-500 dark:text-slate-400">{localMode ? "Development only · Fixed backend identity · Durable data · No real sign-in" : persistent ? "Return to your saved records and preferences." : "Demo: no sign-up · Fictional data · Temporary workspace"}</p>
+              <div className="mt-3">
+                {localMode || persistent ? <p className="text-sm leading-6 text-ink-muted">{localMode ? "Development only · Fixed backend identity · Durable data · No real sign-in" : "Return to your saved records and preferences."}</p> : <DemoDisclosure />}
+              </div>
               {isCreating && controller.adapterId === "cognito" ? <p role="status" className="mt-3 text-sm text-ink-muted">Opening secure account access…</p> : null}
               {!localMode && controller.accountEntryAvailable ? <section aria-label="Account access" className="mt-6 max-w-xl space-y-3">
                 {persistent && controller.demoEntryAvailable ? <Button variant="secondary" disabled={isCreating} onClick={() => void switchToDemo()}>Try Demo</Button> : null}
