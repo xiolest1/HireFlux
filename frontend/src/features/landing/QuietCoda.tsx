@@ -1,6 +1,7 @@
 import { Fragment, type CSSProperties } from "react";
 import { Button } from "../../components/ui/Button";
 import { ErrorPanel } from "../../components/ui/Feedback";
+import { DemoDisclosure } from "./DemoDisclosure";
 
 const quietCodaHeadline = "What happened should help you see what matters now.";
 const quietCodaHeadlineWords = quietCodaHeadline.split(" ");
@@ -81,9 +82,7 @@ export function QuietCoda({
           >
             {actionLabel}
           </Button>
-          <p className="max-w-xl text-sm leading-6 text-ink-muted dark:text-slate-400">
-            {localDevelopment ? "Development only. Reopen the fixed local backend workspace; no real sign-in is provided." : "No sign-up. The temporary demo starts with fictional data."}
-          </p>
+          {localDevelopment ? <p className="max-w-xl text-sm leading-6 text-ink-muted dark:text-slate-400">Development only. Reopen the fixed local backend workspace; no real sign-in is provided.</p> : <DemoDisclosure />}
           {error ? (
             <div className="mt-2 w-full max-w-xl" data-quiet-coda-error>
               <ErrorPanel
