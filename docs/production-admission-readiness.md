@@ -1,11 +1,10 @@
 # Production admission qualification and closure
 
-This runbook describes the local LAUNCH-04 readiness candidate and the controls a
-separately authorized operator must verify. Ordinary production synthesis uses
-admin-only Cognito creation and a false Lambda registration advertisement.
-Production Demo stays explicitly paused for CLOSED readiness. The latest
-accepted production control evidence is dated and the Demo policy row requires
-its own fresh read before any admission operation.
+This contract describes the controls qualified for LAUNCH-04 and used during the
+bounded public Demo opening. Ordinary production synthesis uses admin-only Cognito
+creation and a false Lambda registration advertisement. Production Demo admission
+is governed by the runtime policy row, which requires a fresh read before any
+admission operation. See the dated [production release evidence](operations.md).
 
 ## Registration and release qualification
 

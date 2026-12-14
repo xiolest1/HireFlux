@@ -1,5 +1,31 @@
 # Roadmap
 
+## ERA IV maintenance plan
+
+The Dec 14, 2026 bounded public opening passed technical acceptance. The
+portfolio handoff is a separate documentation revision. Sustained operating
+acceptance awaits review of the elapsed pilot. [Release evidence](operations.md)
+
+- **While Demo is open.** Keep alarm emails actionable. During the initial pilot,
+  review capacity, policy expiry, service health and attributed costs daily.
+  Make a manual renewal decision before expiry and reconcile actual reservations
+  and alerts after each window. Review tagged and untagged cost trends.
+- **Periodic engineering.** Review dependencies, security advisories and
+  relevant provider changes. Keep documentation tied to release evidence.
+  Run targeted regressions for changed behavior and required protected CI for
+  each source release. Rehearse recovery when the data lifecycle changes.
+- **Deferred operational work.** Review infrastructure declaration differences
+  before changes to those resources. Improve cost attribution and arrange final
+  disposition of the designated synthetic account through an approved workflow.
+- **Future Personal Account registration.** First verify returning accounts
+  on the current release, review direct Cognito signup and resend behavior and
+  email capacity, and agree on privacy disclosures, support and recovery.
+- **Optional product work.** Prioritize usability issues supported by actual
+  visitor feedback. A completed portfolio project can operate without a feature
+  development schedule.
+
+## Historical implementation plan
+
 ## November 3 local implementation checkpoint
 
 [Phase 7B Batch 3](phase7b-batch3-local-handoff.md) locally qualifies shared
@@ -40,7 +66,7 @@ for another deployment, build, or recovery action.
 
 ## Current execution order
 
-The accepted production-account phase sequence below supersedes the ordering of
+This section records the earlier production-account phase sequence and supersedes the ordering of
 the earlier product milestone descriptions. Those milestones remain scope
 references. The local demo and Phase 2A backend foundation are implemented.
 Completed phase entries describe their exit checkpoints, including then-absent
