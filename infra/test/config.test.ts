@@ -134,8 +134,8 @@ test('hosting configuration is explicit, frozen and cannot cross-wire environmen
   const production = loadEnvironmentConfig('production');
   assert.ok(Object.isFrozen(staging.hosting));
   assert.deepEqual(staging.hosting, { repositoryUrl: 'https://github.com/xiolest1/HireFlux',
-    sourceBranch: 'main', stage: 'BETA', autoBuild: true, appRoot: 'frontend', workspaceMode: 'demo' });
-  assert.deepEqual(production.hosting, { ...staging.hosting, stage: 'PRODUCTION', autoBuild: false });
+    sourceBranch: 'main', stage: 'BETA', autoBuild: false, appRoot: 'frontend', workspaceMode: 'demo' });
+  assert.deepEqual(production.hosting, { ...staging.hosting, stage: 'PRODUCTION' });
   for (const hosting of [production.hosting, { ...staging.hosting, repositoryUrl: 'https://github.com/other/repo' },
     { ...staging.hosting, sourceBranch: 'develop' }, { ...staging.hosting, workspaceMode: 'local' as any }]) {
     assert.throws(() => validateEnvironmentConfig({ ...staging, hosting }), /Hosting repository/);

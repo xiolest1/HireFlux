@@ -112,7 +112,7 @@ for (const environment of ['staging', 'production'] as const) {
     assert.deepEqual(branch.Properties.AppId, { 'Fn::GetAtt': [appId, 'AppId'] });
     assert.equal(branch.Properties.BranchName, 'main');
     assert.equal(branch.Properties.Stage, environment === 'staging' ? 'BETA' : 'PRODUCTION');
-    assert.equal(branch.Properties.EnableAutoBuild, environment === 'staging');
+    assert.equal(branch.Properties.EnableAutoBuild, false);
     assert.equal(branch.Properties.EnablePullRequestPreview, false);
     for (const property of ['Backend', 'ComputeRoleArn', 'BasicAuthConfig', 'PullRequestEnvironmentName', 'BuildSpec']) assert.equal(branch.Properties[property], undefined);
     for (const resource of [app, branch]) {

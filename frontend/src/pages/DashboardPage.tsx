@@ -10,6 +10,7 @@ import { StatusBadge } from "../components/ui/StatusBadge";
 import { useToast } from "../components/ui/toastContext";
 import { WorkspaceFrame } from "../components/ui/WorkspaceComposition";
 import { formatTimestamp } from "../features/applications/format";
+import { workspaceAnalyticsDisclaimer } from "../features/analytics/workspaceDisclaimer";
 import { useOpportunityWorkspace } from "../features/applications/queries";
 import { readApplicationCreatedRouteState } from "../features/applications/createNavigation";
 import { useSettings } from "../features/resources/queries";
@@ -31,7 +32,8 @@ const textLink = "hf-home-quiet-link inline-flex min-h-11 items-center text-sm f
 
 export function DashboardPage() {
   const { state: session } = useWorkspaceSession();
-  const isDemo = session.status === "ready" && session.workspace.identityKind === "DEMO";
+  const identityKind = session.status === "ready" ? session.workspace.identityKind : undefined;
+  const isDemo = identityKind === "DEMO";
   const sessionScope = useWorkspaceScope();
   const location = useLocation();
   const navigate = useWorkspaceNavigate();
@@ -162,7 +164,7 @@ export function DashboardPage() {
               {analyticsQuery.isError ? <p role="status" className="mt-3 text-sm text-warning">Activity refresh failed; the previous reporting snapshot is shown.</p> : null}
               <SearchActivity analytics={currentAnalytics} />
               <button type="button" aria-expanded={interpretationOpen} aria-controls="home-interpretation" className={textLink} onClick={() => setInterpretationOpen(!interpretationOpen)}>Interpretation<ChevronDown aria-hidden="true" className={`ml-1 size-4 ${interpretationOpen ? "rotate-180" : ""}`} /></button>
-              <CollapsibleRegion id="home-interpretation" open={interpretationOpen}><div className="space-y-2 pb-3 text-sm leading-6 text-ink-muted"><p className="font-semibold text-ink">{currentAnalytics.progress_narrative.headline}</p><p>{currentAnalytics.progress_narrative.explanation}</p>{currentAnalytics.progress_narrative.primary_signal ? <p>{currentAnalytics.progress_narrative.primary_signal.evidence_summary}</p> : null}<p>{currentAnalytics.disclaimer}</p></div></CollapsibleRegion>
+              <CollapsibleRegion id="home-interpretation" open={interpretationOpen}><div className="space-y-2 pb-3 text-sm leading-6 text-ink-muted"><p className="font-semibold text-ink">{currentAnalytics.progress_narrative.headline}</p><p>{currentAnalytics.progress_narrative.explanation}</p>{currentAnalytics.progress_narrative.primary_signal ? <p>{currentAnalytics.progress_narrative.primary_signal.evidence_summary}</p> : null}<p>{workspaceAnalyticsDisclaimer(identityKind, currentAnalytics.disclaimer)}</p></div></CollapsibleRegion>
             </> : <div role="status" className="mt-3 text-sm text-ink-muted"><p>Search activity is unavailable; recorded commitments above remain separate.</p><button type="button" className={textLink} onClick={() => void analyticsQuery.refetch()}>Retry Analytics</button></div>}
             <Link to={`/analytics?range=${range}`} className={textLink}>Explore Analytics <ArrowRight aria-hidden="true" className="ml-1 size-4" /></Link>
           </section>
