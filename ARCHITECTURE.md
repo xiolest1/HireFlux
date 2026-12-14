@@ -1,18 +1,51 @@
 # HireFlux architecture
 
-**Current local source checkpoint — Phase 7B Batch 3, November 3, 2026:**
-Option A is represented offline: a shared production frontend/API/Lambda/table
-supports independent signed 24-hour Demo and genuine Cognito Personal identities;
-staging remains separate. Production registration is configured CLOSED, missing
-admission policy pauses new Demo issuance, and retained/protected production
-storage is unchanged. Exact production browser identities remain unbound and
-publication is blocked pending reviewed binding/header migration. This is local
-qualification, not a new deployment or fresh staging inventory. See the
-[Batch 3 handoff](docs/phase7b-batch3-local-handoff.md), building on
-[Batch 1 trust](docs/phase7b-batch1-local-handoff.md) and
-[Batch 2 admission](docs/phase7b-batch2-local-handoff.md).
-Earlier checkpoint prose below is historical; it does not replace this source
-contract or authorize live operations.
+The Dec 14, 2026 production opening verified the [protected application
+revision](docs/operations.md). Each AWS environment has its own hosting, API,
+function, workspace table and Cognito resources. Production hosts signed Demo
+sessions and the existing Personal Account sign-in path. Public registration
+was closed in both environments, with staging Demo off. Earlier phase records
+describe their dated milestones.
+
+## Deployed topology
+
+```mermaid
+flowchart LR
+    Browser["Candidate browser"]
+    subgraph Production["Production stack"]
+        Amplify["Amplify Hosting · React and TypeScript"]
+        Gateway["API Gateway · HTTP API"]
+        Lambda["Lambda · FastAPI"]
+        Store[("DynamoDB · owner-scoped workspaces")]
+        Identity["Cognito · Personal sign-in"]
+        Watch["CloudWatch · logs, metrics and alarms"]
+        Topic["SNS · operational email"]
+        Gateway --> Lambda --> Store
+        Lambda -->|"Personal token and identity checks"| Identity
+        Gateway --> Watch
+        Lambda --> Watch
+        Store --> Watch
+        Watch --> Topic
+    end
+    Browser -->|"Load SPA"| Amplify
+    Browser -->|"JSON API and bearer token"| Gateway
+    Browser -->|"Personal sign-in with code and PKCE"| Identity
+    CDK["AWS CDK · environment-specific stacks"] -.-> Production
+    CDK -.-> Staging["Staging · separate hosting, API, storage and identity"]
+```
+
+GitHub checks qualify the source, isolated Lambda runtime, frontend artifact and
+CDK synth. Publishing from protected main is a deliberate operation. The production
+and staging Amplify branches had automatic builds disabled at the recorded opening.
+Local development runs the same React and FastAPI contracts with DynamoDB Local.
+
+The shared modular monolith lets domain rules use DynamoDB transactions and keeps
+operational complexity proportionate to intermittent portfolio traffic. The trade-offs
+include Lambda cold starts, key-oriented data access, eventual TTL cleanup and
+provider-specific identity and deployment controls. The Demo’s finite lease and signed
+session have independent deadlines.
+
+## Historical design checkpoints
 
 **Local source checkpoint — Phase 5D:** additive demo/Cognito authentication and
 code/PKCE sessions now include recent-authenticated full JSON export and confirmed
@@ -34,7 +67,7 @@ deployed AWS staging accepted with explicit qualifications for supervised
 fictional-demo evaluation. Additional tests remain paused. This dated evidence
 does not authorize invitations, unattended use or production operations.
 
-## Purpose and current state
+## Purpose and local development
 
 HireFlux is a modular-monolith job application tracker designed as a realistic,
 low-cost portfolio system. The implemented local application consists of:
@@ -61,8 +94,9 @@ Amplify Hosting -> API Gateway HTTP API -> Lambda/FastAPI/Mangum -> DynamoDB
                                                      +-> CloudWatch
 ```
 
-Cognito accounts, private S3 attachments, EventBridge reminders, and SES email
-are later capabilities, not dependencies of the current demo.
+The cloud architecture now includes Cognito for Personal Accounts. The Demo
+has its own signed identity path. Private attachments, scheduled reminders and
+dedicated transactional email remain deferred.
 
 ## System context
 
@@ -195,8 +229,8 @@ independently at one FastAPI boundary; absent capabilities preserves the legacy
 mode singleton. JWT verification pins issuer/client/RS256/access use/scopes/time;
 bounded server userInfo admission supplies verified subject/email and optional
 name. Only STANDARD_USER is admitted. Provider outages affect Cognito requests
-once cached evidence expires, without disabling demos. The current deployed SPA
-still runs demos; browser account sessions are implemented locally in Phase 5C.
+once cached evidence expires, without disabling demos. The deployed SPA supports
+separate browser flows for Demo and existing Personal identities.
 
 Durable readiness is centrally checked before all ordinary owner routes, including
 `GET /me`, settings, insights, pipeline, resource writes, and exports. Missing or
@@ -213,8 +247,9 @@ ordinary requests are not observed login events. Legacy stored timestamps are
 preserved during adoption but are not treated as login evidence. PERSISTENT `/me`
 can overlay current admitted name/email without a write; explicit bootstrap
 conditionally synchronizes that projection while preserving settings/timestamps.
-Only LOCAL may adopt unmarked legacy owner data. Persistent erasure routes return
-403 until the separate Phase 5D recent-authentication/provider-finalization work.
+Only LOCAL may adopt unmarked legacy owner data. Persistent erasure requires
+recent authentication and a guarded provider finalization workflow.
+[Security and privacy](docs/security-and-privacy.md)
 
 Demo authorization ends at token expiry. Every temporary DynamoDB item also has
 an `expires_at` TTL value, but TTL cleanup is asynchronous and is not used as an

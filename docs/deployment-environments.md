@@ -1,5 +1,14 @@
 # Environment and deployment plan
 
+HireFlux runs locally against DynamoDB Local and has separate deployed
+staging and production AWS stacks. See the [deployed topology](../ARCHITECTURE.md#deployed-topology)
+and the [dated production opening evidence](operations.md) for the current
+release contract. Each hosted environment uses its own frontend, API, identity
+and workspace resources. Amplify publication follows protected checks and a
+deliberate release action.
+
+## Historical rollout checkpoints
+
 The current [Phase 4C deployment contract](phase4c-deployment-contract.md)
 qualifies the downloaded Linux artifact, offline inputs and owner-approved regional
 GitHub App installation for HireFlux only. Secure token delivery passes offline
@@ -8,7 +17,7 @@ tests; the owner creates the real PAT in the supervised 4D window. Initial stagi
 Environment cost keys are unavailable; post-4D activation needs separate approval.
 No application deployment, real PAT or production change is authorized here.
 
-HireFlux uses three intentionally separate environments. The repository currently implements and validates the local environment; no AWS resources are created automatically.
+The local development setup runs independently of the AWS stacks.
 
 The [Phase 3G complete synthesized review](production-account-readiness.md#46-phase-3g-final-synthesized-review-and-handoff)
 concludes PASS WITH EXPLICIT PHASE 4 CONDITIONS. It revalidated both full

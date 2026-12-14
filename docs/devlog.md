@@ -1,6 +1,21 @@
 # HireFlux development log
 
-## Current documented checkpoint
+## 2026-12-14 — LAUNCH-05 technical opening and portfolio handoff
+
+The independent audit accepted the protected release and the bounded evidence from
+the initial two-hour pilot. The revised opening used one 72-hour production lease
+and one current-release browser smoke. The expired initial policy was explicitly
+closed, and the subsequent opening passed genuine issuance, Home, Applications,
+detail, Analytics and same-tab refresh. Strong reads reconciled the single new
+reservation. Registration stayed closed and staging Demo stayed off.
+
+Execution 03 prepared the recruiter-facing README, deployed architecture, data
+lifecycle and operational documentation, engineering case study, visitor
+walkthrough and résumé options. The initial read-only review confirmed the new
+lease and production health. Sustained operating acceptance follows the elapsed
+pilot review. [Production evidence](operations.md) · [Maintenance roadmap](roadmap.md)
+
+## Historical checkpoints
 
 **November 18 Assignment 3 Execution 3:** **BLOCKED — NPM AUDIT STILL FAILS**.
 GitHub officially withdrew Picomatch GHSA-fc5q-39xc-vjpf at 15:38:56 UTC, but the

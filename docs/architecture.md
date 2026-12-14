@@ -1,16 +1,19 @@
 # Architecture documentation
 
 The canonical end-to-end architecture overview is
-[ARCHITECTURE.md](../ARCHITECTURE.md). It documents the implemented local
-system, dependency boundaries, authentication and authorization flow, DynamoDB
-model, read/write flows, AWS staging architecture, service-selection
-rationale, security posture, and deferred services.
+[ARCHITECTURE.md](../ARCHITECTURE.md). It covers the deployed production topology,
+staging isolation, local development, API boundaries, identity and the DynamoDB
+data model.
 
 For deployment/recovery status, use the dated checkpoint linked below. Earlier
 operational summaries in architecture and readiness documents are historical
 snapshots, not fresh AWS inventory or permission to repeat operations.
 
 Detailed supporting contracts remain in this directory:
+
+- [Production opening evidence, maintenance and recovery](operations.md)
+- [Security, privacy and data lifecycle](security-and-privacy.md)
+- [Engineering case study](portfolio/case-study.md) and [visitor walkthrough](portfolio/walkthrough.md)
 
 - [Assignment 3 protected-production preparation — November 18; deployment blocked](production-account-readiness.md#assignment-3-production-preparation--november-18-2026)
 
