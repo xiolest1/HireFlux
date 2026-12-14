@@ -12,6 +12,7 @@ import {
   type WorkMode,
 } from "../api/schemas";
 import type { Analytics } from "../api/workspace";
+import { useWorkspaceSession } from "../auth/workspaceSessionContext";
 import { buttonClassName } from "../components/ui/buttonStyles";
 import { Drawer } from "../components/ui/Drawer";
 import { CachedRefreshWarning, ErrorPanel } from "../components/ui/Feedback";
@@ -19,6 +20,7 @@ import { PanelSkeleton, Skeleton } from "../components/ui/Skeleton";
 import { Tabs } from "../components/ui/Tabs";
 import { NarrativeSection, TonalChapter, WorkspaceFrame, WorkspaceIntro } from "../components/ui/WorkspaceComposition";
 import { AnalyticsOverview } from "../features/analytics/AnalyticsOverview";
+import { workspaceAnalyticsDisclaimer } from "../features/analytics/workspaceDisclaimer";
 import { percent, percentagePointDelta } from "../features/analytics/format";
 import { PipelineBoard } from "../features/pipeline/PipelineBoard";
 import { formatDateOnly, formatSource, formatStageAge, formatStatus, formatWorkMode } from "../features/applications/format";
@@ -183,12 +185,14 @@ function FilterSelect({ label, value, onChange, children }: { label: string; val
 }
 
 function AnalyticsResults({ analytics, section }: { analytics: Analytics; section: AnalyticsSection }) {
+  const { state } = useWorkspaceSession();
+  const identityKind = state.status === "ready" ? state.workspace.identityKind : undefined;
   return (
     <div className="space-y-7">
       {section === "overview" ? <AnalyticsOverview analytics={analytics} /> : null}
       {section === "pipeline" ? <Pipeline analytics={analytics} /> : null}
       {section === "sources" ? <Sources analytics={analytics} /> : null}
-      <section className={section === "overview" ? "border-t border-line-subtle pt-5 text-xs leading-5 text-ink-muted" : "rounded-2xl border border-info/25 bg-info-soft p-4 text-sm leading-6 text-info"} aria-label="Analytics context"><p className="font-semibold">About these insights</p><p className="mt-1">{analytics.disclaimer}</p></section>
+      <section className={section === "overview" ? "border-t border-line-subtle pt-5 text-xs leading-5 text-ink-muted" : "rounded-2xl border border-info/25 bg-info-soft p-4 text-sm leading-6 text-info"} aria-label="Analytics context"><p className="font-semibold">About these insights</p><p className="mt-1">{workspaceAnalyticsDisclaimer(identityKind, analytics.disclaimer)}</p></section>
     </div>
   );
 }

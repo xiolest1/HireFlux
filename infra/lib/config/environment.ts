@@ -100,7 +100,7 @@ function hostingConfig(environment: EnvironmentName): HireFluxEnvironmentConfig[
   return Object.freeze({
     repositoryUrl: 'https://github.com/xiolest1/HireFlux', sourceBranch: 'main',
     stage: environment === 'staging' ? 'BETA' : 'PRODUCTION',
-    autoBuild: environment === 'staging', appRoot: 'frontend', workspaceMode: 'demo',
+    autoBuild: false, appRoot: 'frontend', workspaceMode: 'demo',
   });
 }
 

@@ -322,6 +322,10 @@ test("account entry, real PKCE callback, reload restoration and provider sign-ou
   expect(network.counts.code).toBe(1);
   expect(network.counts.pkceValidated).toBe(1);
   expect(network.counts.bootstrap).toBe(2);
+  await page.goto("/analytics");
+  const analyticsContext = page.getByRole("region", { name: "Analytics context" });
+  await expect(analyticsContext).toContainText("your private workspace records");
+  await expect(analyticsContext).not.toContainText(/demo (workspace|dataset)/i);
   const signOut = page.getByRole("button", { name: "Sign Out", exact: true });
   if (await signOut.count() === 0) await page.getByRole("button", { name: "More navigation", exact: true }).click();
   await signOut.first().focus();
