@@ -11,6 +11,7 @@ import { ConnectedStory } from "../features/landing/ConnectedStory";
 import { DemoDisclosure } from "../features/landing/DemoDisclosure";
 import { HeroApplicationStory, LandingReveal } from "../features/landing/LandingProductStory";
 import { LandingViewportReveal } from "../features/landing/LandingViewportReveal";
+import { PersonalAccountDisclosure } from "../features/landing/PersonalAccountDisclosure";
 import { QuietCoda } from "../features/landing/QuietCoda";
 import { useHeroMotionSession } from "../features/landing/useHeroMotionSession";
 import type { ConnectedClosingOwner } from "../features/landing/connectedClosingGeometry";
@@ -141,7 +142,8 @@ export function LandingPage() {
               {isCreating && controller.adapterId === "cognito" ? <p role="status" className="mt-3 text-sm text-ink-muted">Opening secure account access…</p> : null}
               {!localMode && controller.accountEntryAvailable ? <section aria-label="Account access" className="mt-6 max-w-xl space-y-3">
                 {persistent && controller.demoEntryAvailable ? <Button variant="secondary" disabled={isCreating} onClick={() => void switchToDemo()}>Try Demo</Button> : null}
-                <p className="text-sm text-ink-muted">{registrationAvailable ? "Create a private workspace with records saved across sign-outs. Cognito handles credentials and email verification. Demo records do not transfer." : signupAvailability === "closed" ? "Account registration is closed. Existing supervised testers can sign in; password recovery stays with Cognito." : "Account registration is unavailable. Existing accounts can still sign in."}</p>
+                <p className="text-sm text-ink-muted">{registrationAvailable ? "Create a private workspace with records saved across sign-outs. Demo records stay in their temporary workspace." : signupAvailability === "closed" ? "Account registration is closed. Existing accounts can sign in or recover their password through Cognito." : "Account registration is unavailable. Existing accounts can still sign in."}</p>
+                <PersonalAccountDisclosure />
                 {controller.authenticationConfiguration?.account_data_policy === "disposable_staging" ? <p role="note" className="rounded-lg border border-line p-3 text-sm">Supervised staging evaluation only. Use fictional application data. Accounts retain records across sign-outs, but the staging database is disposable and does not guarantee backup or recovery.</p> : null}
               </section> : null}
               {controller.authenticationConfigurationError ? <section className="mt-6 max-w-xl space-y-3" aria-label="Account configuration unavailable"><p role="status">Workspace configuration could not be loaded. Demo and account entry are disabled until it is verified.</p><Button variant="secondary" onClick={() => void controller.retryAuthenticationConfiguration()}>Retry account configuration</Button></section> : null}

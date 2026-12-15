@@ -23,7 +23,8 @@ export class HireFluxStack extends Stack {
   public readonly operations: OperationalGuardrails;
   public readonly cognitoAuth: CognitoAuth;
 
-  constructor(scope: Construct, id: string, config: HireFluxEnvironmentConfig, artifact?: BackendArtifact) {
+  constructor(scope: Construct, id: string, config: HireFluxEnvironmentConfig, artifact?: BackendArtifact,
+    accountAdmissionTriggerArn?: string) {
     validateEnvironmentConfig(config);
     super(scope, id, {
       stackName: config.stackName,
@@ -71,7 +72,8 @@ export class HireFluxStack extends Stack {
       description: 'Deploy-time Amplify GitHub repository authorization; Phase 4 prerequisite.',
     });
     this.frontendHosting = new FrontendHosting(this, 'FrontendHosting', config, accessToken.valueAsString);
-    this.cognitoAuth = new CognitoAuth(this, 'CognitoAuth', config, this.frontendHosting.frontendOrigin);
+    this.cognitoAuth = new CognitoAuth(this, 'CognitoAuth', config, this.frontendHosting.frontendOrigin,
+      accountAdmissionTriggerArn);
     this.operationalLogs = new OperationalLogs(this, 'OperationalLogs', config);
     this.backend = new BackendApi(this, 'BackendApi', this.workspaceTable, config,
       artifact ?? verifyBackendArtifact(), this.frontendHosting.frontendOrigin, this.operationalLogs);
