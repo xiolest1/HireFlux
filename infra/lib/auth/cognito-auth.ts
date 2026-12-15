@@ -11,7 +11,8 @@ export class CognitoAuth extends Construct {
   readonly branding: CfnManagedLoginBranding;
   readonly origin: string;
 
-  constructor(scope: Construct, id: string, config: HireFluxEnvironmentConfig, frontendOrigin: string) {
+  constructor(scope: Construct, id: string, config: HireFluxEnvironmentConfig, frontendOrigin: string,
+    accountAdmissionTriggerArn?: string) {
     super(scope, id);
     this.pool = new CfnUserPool(this, 'UserPool', {
       userPoolName: `${config.resourceNamePrefix}-accounts`, userPoolTier: 'ESSENTIALS',
@@ -21,6 +22,9 @@ export class CognitoAuth extends Construct {
       accountRecoverySetting: { recoveryMechanisms: [{ name: 'verified_email', priority: 1 }] },
       userAttributeUpdateSettings: { attributesRequireVerificationBeforeUpdate: ['email'] },
       emailConfiguration: { emailSendingAccount: 'COGNITO_DEFAULT' },
+      ...(accountAdmissionTriggerArn === undefined ? {} : {
+        lambdaConfig: { preSignUp: accountAdmissionTriggerArn, customMessage: accountAdmissionTriggerArn },
+      }),
       schema: [{ name: 'email', attributeDataType: 'String', mutable: true, required: true }],
       policies: { passwordPolicy: { minimumLength: 12, requireLowercase: true, requireUppercase: true,
         requireNumbers: true, requireSymbols: true, temporaryPasswordValidityDays: 1 } },

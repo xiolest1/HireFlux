@@ -36,7 +36,8 @@ describe("integrated account and demo landing entry", () => {
     expect(demo).toHaveClass("bg-accent");
     expect(signup).toHaveClass("bg-surface-raised");
     expect(within(screen.getByRole("banner")).getByRole("button", { name: "Sign In" })).toBeVisible();
-    expect(screen.getByText(/Demo records do not transfer/)).toBeVisible();
+    expect(screen.getByText(/Demo records stay in their temporary workspace/)).toBeVisible();
+    expect(screen.getByText("Personal Account privacy and support")).toBeVisible();
     await user.click(signup);
     await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(STAGING_COGNITO_ORIGIN + "/signup?")));
   });
