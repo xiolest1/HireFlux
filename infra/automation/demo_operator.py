@@ -37,7 +37,7 @@ class Operator:
         ):
             raise ValueError("Unexpected renewal stack")
         outputs = {item["OutputKey"]: item["OutputValue"] for item in stack["Outputs"]}
-        self.table = outputs["ProductionTableName"]
+        self.table = outputs["BoundProductionTableName"]
         if not re.fullmatch(
             r"hireflux-production-WorkspaceTable[A-Za-z0-9-]+", self.table
         ):

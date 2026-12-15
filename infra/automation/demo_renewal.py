@@ -163,14 +163,17 @@ def renew(ddb, table, before, after):
             "status"
         ) != s("ARMED"):
             return "owner_stop"
-        if (
-            version == after[0]["version"]["N"]
-            and observed[0].get("lease_id") == observed[1].get("lease_id")
-            and observed[0].get("admission_ends_at")
-            == observed[1].get("admission_ends_at")
-            and observed[0].get("version") == observed[1].get("version")
-        ):
-            return "competing_renewal"
+        if version == after[0]["version"]["N"]:
+            try:
+                lease = observed[0]["lease_id"]["S"]
+                end = int(observed[0]["admission_ends_at"]["N"])
+                if str(UUID(lease, version=4)) == lease and observed == (
+                    policy(int(version), lease, end),
+                    consent(int(version), lease, end, 0),
+                ):
+                    return "competing_renewal"
+            except (KeyError, TypeError, ValueError):
+                pass
         raise Blocked("UNEXPECTED_STATE_AFTER_CONDITIONAL_WRITE") from None
     if failure is not None:
         raise Blocked("RENEWAL_WRITE_FAILED_AFTER_READBACK") from None

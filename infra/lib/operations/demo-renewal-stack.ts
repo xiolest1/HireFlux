@@ -87,7 +87,7 @@ export class DemoRenewalStack extends Stack {
       functionName: renewal.functionName, qualifier: '$LATEST', maximumRetryAttempts: 0, maximumEventAgeInSeconds: 120,
     });
     renewal.addPermission('ScheduledRule', {
-      principal: new ServicePrincipal('events.amazonaws.com'), sourceArn: ruleArn, sourceAccount: this.account,
+      principal: new ServicePrincipal('events.amazonaws.com'), sourceArn: ruleArn,
     });
     new CfnRule(this, 'Schedule', {
       name: stem, description: 'Check finite HireFlux Demo authorization every 15 minutes',
@@ -113,7 +113,7 @@ export class DemoRenewalStack extends Stack {
     Tags.of(this).add('Project', 'HireFlux');
     Tags.of(this).add('Environment', 'production');
     new CfnOutput(this, 'RenewalFunction', { value: renewal.functionName });
-    new CfnOutput(this, 'ProductionTableName', { value: table });
+    new CfnOutput(this, 'BoundProductionTableName', { value: table });
     new CfnOutput(this, 'RenewalRoleArn', { value: schedulerRole.roleArn });
     new CfnOutput(this, 'AlertRoleArn', { value: relayRole.roleArn });
   }

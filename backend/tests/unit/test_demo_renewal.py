@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import boto3
@@ -16,6 +17,12 @@ spec = importlib.util.spec_from_file_location("demo_renewal", AUTOMATION / "demo
 assert spec is not None and spec.loader is not None
 renewal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(renewal)
+alert_spec = importlib.util.spec_from_file_location(
+    "demo_renewal_alert", AUTOMATION / "demo_renewal_alert.py"
+)
+assert alert_spec is not None and alert_spec.loader is not None
+relay = importlib.util.module_from_spec(alert_spec)
+alert_spec.loader.exec_module(relay)
 
 OLD = "0e3bbf24-60c6-4f71-a7d7-36609a577bfe"
 NEW = "fb0557e5-f5c1-4645-9f88-3c128d27d59e"
@@ -167,3 +174,28 @@ def test_missing_financial_or_health_signal_blocks_and_latches(ddb, monkeypatch)
         renewal.handler(event, None)
     assert renewal.snapshot(ddb, TABLE) == (before[0], before[1] | {"status": renewal.s("BLOCKED")})
     assert renewal.handler(event, None) == {"result": "inactive_or_not_due"}
+
+
+def test_only_allowlisted_alarm_transition_publishes(monkeypatch):
+    sent = []
+    monkeypatch.setenv("ALARM_ARNS", "arn:alarm:renewal-missing,arn:alarm:renewal-fault")
+    monkeypatch.setenv("TOPIC", "arn:topic:confirmed-operations")
+    monkeypatch.setattr(
+        relay.boto3,
+        "client",
+        lambda service: SimpleNamespace(publish=lambda **request: sent.append((service, request))),
+    )
+    with pytest.raises(ValueError, match="Unexpected renewal alarm"):
+        relay.handler(
+            {"alarmArn": "arn:alarm:other", "alarmData": {"state": {"value": "ALARM"}}}, None
+        )
+    with pytest.raises(ValueError, match="Unexpected renewal alarm"):
+        relay.handler(
+            {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "OK"}}}, None
+        )
+    assert not sent
+    relay.handler(
+        {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "ALARM"}}}, None
+    )
+    assert len(sent) == 1 and sent[0][0] == "sns"
+    assert sent[0][1]["TopicArn"] == "arn:topic:confirmed-operations"
