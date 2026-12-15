@@ -171,7 +171,7 @@ def test_missing_financial_or_health_signal_blocks_and_latches(ddb, monkeypatch)
     monkeypatch.setattr(renewal, "check_budget", missing)
     event = {"source": "aws.events", "resources": ["recorded-rule"], "time": "2026-12-17T20:58:34Z"}
     with pytest.raises(renewal.Blocked, match="PRODUCTION_BUDGET_UNHEALTHY_OR_STALE"):
-        renewal.handler(event, None)
+        renewal.run(event)
     assert renewal.snapshot(ddb, TABLE) == (before[0], before[1] | {"status": renewal.s("BLOCKED")})
     assert renewal.handler(event, None) == {"result": "inactive_or_not_due"}
 
@@ -186,16 +186,35 @@ def test_only_allowlisted_alarm_transition_publishes(monkeypatch):
         lambda service: SimpleNamespace(publish=lambda **request: sent.append((service, request))),
     )
     with pytest.raises(ValueError, match="Unexpected renewal alarm"):
-        relay.handler(
-            {"alarmArn": "arn:alarm:other", "alarmData": {"state": {"value": "ALARM"}}}, None
+        relay.publish_alarm(
+            {"alarmArn": "arn:alarm:other", "alarmData": {"state": {"value": "ALARM"}}}
         )
     with pytest.raises(ValueError, match="Unexpected renewal alarm"):
-        relay.handler(
-            {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "OK"}}}, None
+        relay.publish_alarm(
+            {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "OK"}}}
         )
     assert not sent
-    relay.handler(
-        {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "ALARM"}}}, None
+    relay.publish_alarm(
+        {"alarmArn": "arn:alarm:renewal-missing", "alarmData": {"state": {"value": "ALARM"}}}
     )
     assert len(sent) == 1 and sent[0][0] == "sns"
     assert sent[0][1]["TopicArn"] == "arn:topic:confirmed-operations"
+
+
+def test_handler_suppresses_provider_details_before_failing(monkeypatch, capsys):
+    def fail(_event):
+        raise ValueError("private provider data")
+
+    def exit_with_alarm(code):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(renewal, "run", fail)
+    monkeypatch.setattr(renewal.os, "_exit", exit_with_alarm)
+    assert renewal.handler({"mode": "verify"}, None) == {
+        "result": "unqualified",
+        "reason": "RENEWAL_EXECUTION_UNAVAILABLE",
+    }
+    with pytest.raises(SystemExit) as stopped:
+        renewal.handler({}, None)
+    assert stopped.value.code == 1
+    assert "private provider data" not in capsys.readouterr().out
