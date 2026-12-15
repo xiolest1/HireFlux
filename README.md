@@ -4,7 +4,7 @@ HireFlux gives job seekers one workspace for applications, follow-ups and interv
 
 [Open the live Demo](https://main.d2hpzyxyrru919.amplifyapp.com) · [Product walkthrough](docs/portfolio/walkthrough.md) · [Engineering case study](docs/portfolio/case-study.md) · [Architecture](ARCHITECTURE.md)
 
-Demo entry is available while a public admission lease has capacity. No signup is required. A successful entry starts an isolated workspace preloaded with fictional data and a signed 24-hour session. Use fictional information and save any CSV export you want to keep. The walkthrough is available whenever Demo entry is paused. Public Personal Account registration is closed. Existing Personal Accounts have a separate persistent workspace and sign-in flow. [Security and data lifecycle](docs/security-and-privacy.md)
+Demo entry is available while a public admission lease has capacity. No signup is required. A successful entry starts an isolated workspace preloaded with fictional data and a signed 24-hour session. Use fictional information and save any CSV export you want to keep. The walkthrough is available whenever Demo entry is paused. Personal Accounts use a separate persistent workspace and managed sign-in. Check the live landing page for registration availability. [Security and data lifecycle](docs/security-and-privacy.md)
 
 ## What you can do
 

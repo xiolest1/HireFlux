@@ -1,19 +1,20 @@
 # HireFlux development log
 
-## 2026-12-15 — ERA III accepted and ERA IV begins
+## 2026-12-15 — Final acceptance and stable maintenance
 
-The owner accepted the production release and genuine Demo verification,
-repository documentation, case study, published portfolio, fallback walkthrough
-and operational handoff. Under the revised completion criteria, Checkpoint 3,
-LAUNCH-05 and ERA III are complete. The elapsed 72-hour review transfers to
-ERA IV as routine maintenance. Full-period operating evidence is still pending.
+The owner accepted the genuine hosted Personal Account signup and email
+confirmation handoff. The earlier confirmation issue was confined to the browser
+verification session. The accepted handoff requires no corrective application
+work. The owner also accepted deployed and armed autonomous Demo renewal,
+provider-side admission safeguards, persistent workspaces and account controls,
+privacy disclosures and private support, the scoped recovery exercise, and the
+published portfolio.
 
-The existing bounded production Demo lease carries forward, with Personal
-Account registration closed in both environments and staging Demo off. Review
-pilot health and capacity on December 17, reconcile the window at expiry and
-consider the proposed seven-day renewal under separate authorization. This
-documentation closure leaves the accepted deployed release at `e902895`.
-[ERA IV maintenance plan](roadmap.md#era-iv--stable-maintenance)
+Development, staging integration, production launch, the portfolio handoff
+and both maintenance implementation milestones are complete. ERA IV is active.
+The December 17 review and first scheduled automatic Demo renewal remain routine
+operational observations. See the [formal disposition](roadmap.md#era-iv--stable-maintenance)
+and [maintenance instructions](operations.md#routine-maintenance).
 
 ## 2026-12-14 — LAUNCH-05 technical opening and portfolio handoff
 
