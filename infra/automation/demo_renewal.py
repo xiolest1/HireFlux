@@ -312,7 +312,7 @@ def latch(ddb, table, gate):
                 raise
 
 
-def handler(event, _context):
+def run(event):
     settings = os.environ
     verify = event == {"mode": "verify"}
     scheduled = event.get("source") == "aws.events" and event.get("resources") == [
@@ -377,3 +377,17 @@ def handler(event, _context):
             except (ClientError, BotoCoreError):
                 print("RENEWAL_BLOCK_LATCH_UNCONFIRMED")
         raise Blocked(reason) from None
+
+
+def handler(event, _context):
+    try:
+        return run(event)
+    except Exception as exc:
+        reason = (
+            str(exc) if isinstance(exc, Blocked) else "RENEWAL_EXECUTION_UNAVAILABLE"
+        )
+        print(json.dumps({"result": "blocked", "reason": reason}), flush=True)
+        if event == {"mode": "verify"}:
+            return {"result": "unqualified", "reason": reason}
+        # Preserve the Lambda Errors alarm without emitting a Python traceback.
+        os._exit(1)

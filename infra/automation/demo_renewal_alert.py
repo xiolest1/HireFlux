@@ -5,7 +5,7 @@ import os
 import boto3
 
 
-def handler(event, _context):
+def publish_alarm(event):
     arn = event.get("alarmArn")
     data = event.get("alarmData", {})
     if (
@@ -23,3 +23,11 @@ def handler(event, _context):
             "Investigate the failed or missing scheduled run before rearming."
         ),
     )
+
+
+def handler(event, _context):
+    try:
+        publish_alarm(event)
+    except Exception:
+        print("RENEWAL_ALERT_DELIVERY_UNAVAILABLE", flush=True)
+        os._exit(1)
