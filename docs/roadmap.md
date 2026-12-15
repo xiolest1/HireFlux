@@ -1,10 +1,20 @@
 # Roadmap
 
-## ERA IV maintenance plan
+## ERA IV — Stable Maintenance
 
-The Dec 14, 2026 bounded public opening passed technical acceptance. The
-portfolio handoff is a separate documentation revision. Sustained operating
-acceptance awaits review of the elapsed pilot. [Release evidence](operations.md)
+On December 15, 2026, the owner accepted the application, production technical
+opening, repository documentation, published portfolio and operating procedures.
+Checkpoint 3, LAUNCH-05 and ERA III are complete. The owner moved the elapsed
+72-hour review into ERA IV as its first routine maintenance activity. The full
+operating interval remains to be reviewed. [Release evidence](operations.md)
+
+Keep the existing bounded production Demo lease, closed Personal Account
+registration in both environments, and staging Demo OFF. Preserve the existing
+security, privacy and cost safeguards. Review the pilot on December 17 at
+3:30 p.m. EST (20:30 UTC) and reconcile the remaining interval at or after
+expiry at 3:58:34 p.m. EST (20:58:34 UTC). If the evidence supports continued
+admission, the proposed seven-day lease allows 15 total reservations, five per
+UTC day and one per minute, with separate authorization for any renewal.
 
 - **While Demo is open.** Keep alarm emails actionable. During the initial pilot,
   review capacity, policy expiry, service health and attributed costs daily.
