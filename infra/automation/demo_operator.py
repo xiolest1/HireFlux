@@ -79,7 +79,10 @@ class Operator:
             fields = [field for field in old if field not in ("PK", "SK")]
             condition = compare(old, fields)
         else:
-            condition = {"ConditionExpression": "attribute_not_exists(PK)"}
+            condition = {
+                "ConditionExpression": "attribute_not_exists(#pk)",
+                "ExpressionAttributeNames": {"#pk": "PK"},
+            }
         return {"Put": {"TableName": self.table, "Item": desired} | condition}
 
     def write(self, *items):
@@ -120,8 +123,11 @@ class Operator:
         self.verify_signals(version)
         fields = [field for field in row if field not in ("PK", "SK")]
         condition = compare(row, fields)
+        condition["ExpressionAttributeNames"].update(
+            {"#expiry": "expires_at", "#ttl": "ttl"}
+        )
         condition["ConditionExpression"] += (
-            " AND attribute_not_exists(expires_at) AND attribute_not_exists(ttl)"
+            " AND attribute_not_exists(#expiry) AND attribute_not_exists(#ttl)"
         )
         self.write(
             {
