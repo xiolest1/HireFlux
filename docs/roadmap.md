@@ -2,37 +2,22 @@
 
 ## ERA IV — Stable Maintenance
 
-On December 15, 2026, the owner accepted the application, production technical
-opening, repository documentation, published portfolio and operating procedures.
-Checkpoint 3, LAUNCH-05 and ERA III are complete. The owner moved the elapsed
-72-hour review into ERA IV as its first routine maintenance activity. The full
-operating interval remains to be reviewed. [Release evidence](operations.md)
+On December 15, 2026, the owner accepted the latest hosted registration verification
+and formally closed the original development and launch objectives.
 
-Keep the existing bounded production Demo lease, closed Personal Account
-registration in both environments, and staging Demo OFF. Preserve the existing
-security, privacy and cost safeguards. Review the pilot on December 17 at
-3:30 p.m. EST (20:30 UTC) and reconcile the remaining interval at or after
-expiry at 3:58:34 p.m. EST (20:58:34 UTC). If the evidence supports continued
-admission, the proposed seven-day lease allows 15 total reservations, five per
-UTC day and one per minute, with separate authorization for any renewal.
+- **ERA I — Application Development:** complete.
+- **ERA II — Cloud Integration & Staging:** complete.
+- **ERA III — Production Launch:** complete.
+- **LAUNCH-05 — Portfolio & Operational Handoff:** complete.
+- **MAINTENANCE-01 — Autonomous Demo Availability:** implementation and deployment complete.
+- **MAINTENANCE-02 — Public Personal Account Registration:** complete.
+- **ERA IV — Stable Maintenance:** active.
 
-- **While Demo is open.** Keep alarm emails actionable. During the initial pilot,
-  review capacity, policy expiry, service health and attributed costs daily.
-  Make a manual renewal decision before expiry and reconcile actual reservations
-  and alerts after each window. Review tagged and untagged cost trends.
-- **Periodic engineering.** Review dependencies, security advisories and
-  relevant provider changes. Keep documentation tied to release evidence.
-  Run targeted regressions for changed behavior and required protected CI for
-  each source release. Rehearse recovery when the data lifecycle changes.
-- **Deferred operational work.** Review infrastructure declaration differences
-  before changes to those resources. Improve cost attribution and arrange final
-  disposition of the designated synthetic account through an approved workflow.
-- **Future Personal Account registration.** First verify returning accounts
-  on the current release, review direct Cognito signup and resend behavior and
-  email capacity, and agree on privacy disclosures, support and recovery.
-- **Optional product work.** Prioritize usability issues supported by actual
-  visitor feedback. A completed portfolio project can operate without a feature
-  development schedule.
+Production hosts the public application with Personal Account registration open
+and autonomous Demo renewal armed. Staging retains closed registration and Demo
+off. The first scheduled automatic renewal is pending routine observation.
+See [operating baseline and maintenance review](operations.md#routine-maintenance)
+for the accepted controls, December 17 timing and reusable review request.
 
 ## Historical implementation plan
 

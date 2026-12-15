@@ -10,7 +10,7 @@ The server rejects an expired Demo token independently of storage cleanup. Tempo
 
 ## Persistent Personal Accounts
 
-Existing Personal Accounts use Cognito managed login with authorization code and PKCE. FastAPI verifies the access token and provider binding and derives the application owner. Persistent workspace records have a separate lifecycle. Public registration remains closed, and reopening requires a separate review of the signup and resend endpoints, email capacity, disclosures, support and recovery.
+Personal Accounts use Cognito managed login with authorization code and PKCE. FastAPI verifies the access token and provider binding and derives the application owner. Persistent workspace records have a separate lifecycle. Provider-side controls bound public signup and account emails. See the [registration safeguards](personal-account-registration.md) and [accepted operating baseline](operations.md#routine-maintenance).
 
 An authorized returning user can export application data as CSV. Full bounded JSON export and account deletion require recent authentication. Erasure checks ownership and the workspace manifest, guards concurrent writes, verifies live removal, then finalizes the exact Cognito identity. If the provider outcome is uncertain, the operation preserves minimal progress for reconciliation. Backup retention, operational logs and copies of exports have independent lifetimes. [Export contract](data-export.md) · [Erasure design](adr/0007-durable-workspace-manifest-and-erasure.md) · [Finalization procedure](account-finalization-operations.md)
 
